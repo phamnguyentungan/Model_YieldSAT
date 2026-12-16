@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yieldsat"
+version = "0.1.0"
+description = "Multimodal Crop Yield Mapping with Clay Foundation Model, Sentinel-2, DEM/Soil, and Weather data"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.24.0",
+    "pandas>=2.0.0",
+    "PyYAML>=6.0",
+    "rasterio>=1.3.0",
+    "scikit-learn>=1.3.0",
+    "matplotlib>=3.7.0",
+    "torch>=2.0.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

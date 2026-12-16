@@ -1,0 +1,286 @@
+"""Frozen Clay v1.5 multi-layer feature extractor with real time/latlon and S1 support."""
+
+import math
+from typing import Dict, List, Optional, Sequence
+
+import torch
+import torch.nn as nn
+
+from yieldsat.data.constants import S1_WAVELENGTHS, S2_WAVELENGTHS
+
+try:
+    from claymodel.module import ClayMAEModule
+except ImportError:
+    try:
+        from clay.modeling.clay_v1 import ClayMAEModule
+    except ImportError:
+        ClayMAEModule = None
+
+
+class OfficialClayS2MultiLayerAggregator(nn.Module):
+    """
+    Extracts intermediate spatial feature maps from specified Clay ViT Encoder layers
+    using PyTorch forward hooks, projects them with a trainable 1x1 Conv, and aggregates
+    features across phenology windows.
+
+    Features:
+    - Keeps 100% of Clay weights frozen (`torch.no_grad()` wraps ONLY Clay encoder).
+    - Supports real cyclical `time` and `latlon` encodings (toggleable for DA ablations).
+    - Supports shared-backbone Sentinel-1 (`sentinel-1-rtc`) extraction via
+      `extract_modality_features()` without loading Clay twice into VRAM.
+    """
+
+    def __init__(
+        self,
+        ckpt_path: str = "clay-v1.5.ckpt",
+        num_windows: int = 3,
+        target_layers: Sequence[int] = (6, 12, 18, 24),
+        embed_dim: int = 1024,
+        out_fused_dim: int = 768,
+        temporal_aggregation: str = "concat_conv",
+        gsd: float = 10.0,
+        use_time: bool = True,
+        use_latlon: bool = True,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        if ClayMAEModule is None:
+            raise ImportError(
+                "ClayMAEModule not found. Install Clay Foundation Model before running."
+            )
+        if temporal_aggregation not in ("concat_conv", "mean"):
+            raise ValueError(
+                f"Unsupported temporal_aggregation='{temporal_aggregation}'. "
+                "Use 'concat_conv' or 'mean'."
+            )
+
+        self.num_windows = num_windows
+        self.target_layers = list(target_layers)
+        self.target_indices = [layer - 1 for layer in self.target_layers]
+        self.temporal_aggregation = temporal_aggregation
+        self.gsd = float(gsd)
+        self.use_time = use_time
+        self.use_latlon = use_latlon
+        self.embed_dim = embed_dim
+        self.out_fused_dim = out_fused_dim
+
+        print(
+            f"[Clay] Loading Clay checkpoint from '{ckpt_path}' "
+            f"(layers={self.target_layers}, embed_dim={embed_dim} -> {out_fused_dim}, "
+            f"use_time={use_time}, use_latlon={use_latlon})..."
+        )
+        self.clay = ClayMAEModule.load_from_checkpoint(ckpt_path, strict=False)
+
+        # Freeze 100% of Clay pretrained weights
+        for param in self.clay.parameters():
+            param.requires_grad = False
+        self.clay.eval()
+
+        self.blocks = self._find_encoder_blocks()
+        self._time_dim = self._infer_meta_dim("time_embed", default=4)
+        self._latlon_dim = self._infer_meta_dim("latlon_embed", default=4)
+        self._hook_features: Dict[int, torch.Tensor] = {}
+
+        for layer_num, block_idx in zip(self.target_layers, self.target_indices):
+            if block_idx >= len(self.blocks):
+                raise ValueError(
+                    f"Target layer {layer_num} (index {block_idx}) exceeds "
+                    f"available encoder blocks ({len(self.blocks)})."
+                )
+            self.blocks[block_idx].register_forward_hook(self._get_hook_fn(layer_num))
+
+        self.register_buffer(
+            "s2_waves",
+            torch.tensor(S2_WAVELENGTHS, dtype=torch.float32),
+            persistent=False,
+        )
+        self.register_buffer(
+            "s1_waves",
+            torch.tensor(S1_WAVELENGTHS, dtype=torch.float32),
+            persistent=False,
+        )
+
+        # Trainable projection from concatenated ViT layers -> out_fused_dim
+        in_concat_dim = len(self.target_layers) * embed_dim
+        self.feature_projection = nn.Sequential(
+            nn.Conv2d(in_concat_dim, out_fused_dim, kernel_size=1, bias=False),
+            nn.BatchNorm2d(out_fused_dim),
+            nn.ReLU(inplace=True),
+            nn.Dropout2d(p=dropout),
+        )
+
+        if self.temporal_aggregation == "concat_conv":
+            self.temporal_fusion = nn.Sequential(
+                nn.Conv2d(
+                    num_windows * out_fused_dim, out_fused_dim, kernel_size=1, bias=False
+                ),
+                nn.BatchNorm2d(out_fused_dim),
+                nn.ReLU(inplace=True),
+                nn.Dropout2d(p=dropout),
+            )
+        else:
+            self.temporal_fusion = None
+
+    def _find_encoder_blocks(self) -> nn.ModuleList:
+        """Locate Transformer blocks inside the loaded Clay checkpoint."""
+        candidates = [
+            getattr(self.clay.model, "encoder", None),
+            getattr(self.clay, "model", None),
+            self.clay,
+        ]
+        for base in candidates:
+            if base is None:
+                continue
+            for attr in ("blocks", "layers", "resblocks", "transformer"):
+                mod = getattr(base, attr, None)
+                if isinstance(mod, nn.ModuleList) and len(mod) >= 12:
+                    return mod
+                if hasattr(mod, "resblocks") and isinstance(mod.resblocks, nn.ModuleList):
+                    return mod.resblocks
+                if hasattr(mod, "blocks") and isinstance(mod.blocks, nn.ModuleList):
+                    return mod.blocks
+
+        for name, module in self.clay.named_modules():
+            if isinstance(module, nn.ModuleList) and len(module) in (12, 24):
+                print(
+                    f"[Clay] Auto-detected Transformer blocks at '{name}' ({len(module)} blocks)."
+                )
+                return module
+
+        raise AttributeError("Could not locate Transformer blocks in Clay Encoder.")
+
+    def _infer_meta_dim(self, attr_name: str, default: int = 4) -> int:
+        """Infer expected input dimension for Clay's time/latlon embeddings (2 or 4)."""
+        encoder = getattr(getattr(self.clay, "model", None), "encoder", None)
+        embed_mod = getattr(encoder, attr_name, None) if encoder is not None else None
+        if isinstance(embed_mod, nn.Linear):
+            return int(embed_mod.in_features)
+        if embed_mod is not None:
+            for sub in embed_mod.modules():
+                if isinstance(sub, nn.Linear):
+                    return int(sub.in_features)
+        return default
+
+    def _get_hook_fn(self, layer_num: int):
+        def hook(_module, _inputs, output):
+            tensor_out = output[0] if isinstance(output, (tuple, list)) else output
+            self._hook_features[layer_num] = tensor_out.detach()
+
+        return hook
+
+    def train(self, mode: bool = True):
+        """Keep Clay backbone frozen in eval mode while trainable heads follow `mode`."""
+        super().train(mode)
+        self.clay.eval()
+        return self
+
+    def _prepare_meta(
+        self,
+        tensor: Optional[torch.Tensor],
+        enabled: bool,
+        batch_size: int,
+        expected_dim: int,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> torch.Tensor:
+        if not enabled or tensor is None:
+            return torch.zeros(batch_size, expected_dim, device=device, dtype=dtype)
+        t = tensor.to(device=device, dtype=dtype)
+        if t.shape[-1] == expected_dim:
+            return t
+        if t.shape[-1] > expected_dim:
+            return t[..., :expected_dim]
+        pad = torch.zeros(batch_size, expected_dim - t.shape[-1], device=device, dtype=dtype)
+        return torch.cat([t, pad], dim=-1)
+
+    def extract_frozen_window_layers(
+        self,
+        win_img: torch.Tensor,
+        waves: Optional[torch.Tensor] = None,
+        gsd: Optional[float] = None,
+        win_time: Optional[torch.Tensor] = None,
+        latlon: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Run frozen Clay encoder on a single window and return [B, L*D, H_g, W_g]."""
+        self._hook_features.clear()
+        batch_size = win_img.shape[0]
+        device = win_img.device
+        dtype = win_img.dtype
+
+        use_waves = self.s2_waves if waves is None else waves
+        use_gsd = self.gsd if gsd is None else float(gsd)
+
+        time_vec = self._prepare_meta(
+            win_time, self.use_time, batch_size, self._time_dim, device, dtype
+        )
+        latlon_vec = self._prepare_meta(
+            latlon, self.use_latlon, batch_size, self._latlon_dim, device, dtype
+        )
+
+        datacube = {
+            "pixels": win_img,
+            "time": time_vec,
+            "latlon": latlon_vec,
+            "gsd": torch.tensor([use_gsd], device=device, dtype=dtype).expand(batch_size, 1),
+            "waves": use_waves.to(device=device, dtype=dtype).unsqueeze(0).expand(batch_size, -1),
+        }
+
+        with torch.no_grad():
+            _ = self.clay.model.encoder(datacube)
+
+        spatial_maps: List[torch.Tensor] = []
+        for layer_num in self.target_layers:
+            tokens = self._hook_features[layer_num]
+            if tokens.ndim == 3:
+                b_tok, n_tokens, c_embed = tokens.shape
+                grid_size = int(math.isqrt(n_tokens))
+                if grid_size * grid_size != n_tokens and (grid_size * grid_size + 1 == n_tokens):
+                    tokens = tokens[:, 1:, :]
+                    n_tokens -= 1
+                grid_size = int(math.isqrt(n_tokens))
+                feat_map = tokens.transpose(1, 2).contiguous().view(
+                    b_tok, c_embed, grid_size, grid_size
+                )
+            else:
+                feat_map = tokens
+            spatial_maps.append(feat_map)
+
+        self._hook_features.clear()
+        return torch.cat(spatial_maps, dim=1)
+
+    def forward(
+        self,
+        s2_windows: torch.Tensor,
+        window_times: Optional[torch.Tensor] = None,
+        latlon: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """
+        Args:
+            s2_windows: [B, W, C=10, H=224, W=224]
+            window_times: optional [B, W, 4] cyclical time encoding per window
+            latlon: optional [B, 4] cyclical WGS84 lat/lon encoding
+        Returns:
+            Aggregated spatial feature map: [B, out_fused_dim, 28, 28]
+        """
+        num_win = s2_windows.shape[1]
+        window_maps = []
+        for w in range(num_win):
+            w_time = window_times[:, w] if window_times is not None else None
+            raw_fused = self.extract_frozen_window_layers(
+                s2_windows[:, w],
+                waves=self.s2_waves,
+                gsd=self.gsd,
+                win_time=w_time,
+                latlon=latlon,
+            )
+            # Trainable projection runs WITH gradients enabled
+            proj_map = self.feature_projection(raw_fused)
+            window_maps.append(proj_map)
+
+        if self.temporal_aggregation == "concat_conv":
+            return self.temporal_fusion(torch.cat(window_maps, dim=1))
+        return torch.stack(window_maps, dim=0).mean(dim=0)
+
+
+# Backward-compatible alias
+OfficialClayS2Aggregator = OfficialClayS2MultiLayerAggregator

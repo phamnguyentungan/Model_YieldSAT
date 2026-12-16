@@ -1,0 +1,66 @@
+# YieldSAT Full Multimodal Configuration (S2 + High-Res 10m Skip + ADM + Weather)
+# Recommended 5 benchmark subsets:
+#   - ARG-S: countries: ["Argentina"], crops: ["soybean"]
+#   - ARG-C: countries: ["Argentina"], crops: ["corn"]
+#   - ARG-W: countries: ["Argentina"], crops: ["wheat"]
+#   - URY-S: countries: ["Uruguay"],   crops: ["soybean"]
+#   - DEU-W: countries: ["Germany"],   crops: ["wheat"]
+
+seed: 42
+
+paths:
+  data_dir: "/kaggle/input/yieldsat-raw/Raw"
+  clay_ckpt: "/kaggle/input/clay-v1-5/clay-v1.5.ckpt"
+  cache_dir: "/kaggle/working/cache_yieldsat_v2"
+  output_dir: "/kaggle/working/outputs/full_arg_s"
+
+data:
+  countries: ["Argentina"]
+  crops: ["soybean"]
+  qualities: null          # Optional: ["good", "average"]
+  target_size: [224, 224]
+  num_windows: 3
+  mask_non_positive_yield: true
+  augment: true            # Synchronized D4 flips & 90-deg rotations on train split
+  num_workers: 2
+  pin_memory: true
+
+model:
+  mode: "full"             # "full" or "clay_only"
+  use_adm: true
+  use_weather: true
+  use_s1: false            # Plug-and-Play Sentinel-1 (ready for Vietnam Rice DA)
+  use_uav: false           # Plug-and-Play UAV branch (ready for Vietnam Rice DA)
+  use_highres_skip: true   # 10m multi-scale skip connection from S2 into UperNetDecoder
+  dropout: 0.15
+  weather_input_dim: 18
+  weather_out_channels: 48
+  adm_in_channels: 13
+  adm_out_channels: 64
+  s1_out_channels: 256
+  uav_in_channels: 4
+  uav_out_channels: 64
+  clay:
+    target_layers: [6, 12, 18, 24]
+    embed_dim: 1024        # Clay v1.5 ViT-Large embed_dim
+    out_fused_dim: 768
+    temporal_aggregation: "concat_conv"
+    gsd: 10.0
+    use_time: true         # Real cyclical phenology-window timestamp
+    use_latlon: true       # Real cyclical WGS84 centroid (set false for cross-continent DA)
+  decoder:
+    ppm_reduction_dim: 256
+    ppm_bins: [1, 2, 3, 6]
+    out_channels: 1
+
+training:
+  split_protocol: "kfold"  # "kfold" (10-fold CV), "loro" (by farm), or "loyo" (by year)
+  n_splits: 10
+  folds_to_run: [1]        # e.g. [1] for smoke test, or null / --all-folds for all folds
+  epochs: 35
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 2.0e-2
+  grad_clip_norm: 1.0
+  use_amp: true
+  use_data_parallel: true

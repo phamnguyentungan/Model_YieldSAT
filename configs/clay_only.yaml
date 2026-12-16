@@ -1,0 +1,59 @@
+# YieldSAT Clay-Only (Sentinel-2 Only) Ablation Configuration
+# Keeps the exact same Core backbone + 10m S2 skip + UperNetDecoder as `default.yaml`,
+# with ADM and Weather branches disabled for a clean apples-to-apples ablation.
+
+seed: 42
+
+paths:
+  data_dir: "/kaggle/input/yieldsat-raw/Raw"
+  clay_ckpt: "/kaggle/input/clay-v1-5/clay-v1.5.ckpt"
+  cache_dir: "/kaggle/working/cache_yieldsat_v2"
+  output_dir: "/kaggle/working/outputs/clay_only_arg_s"
+
+data:
+  countries: ["Argentina"]
+  crops: ["soybean"]
+  qualities: null
+  target_size: [224, 224]
+  num_windows: 3
+  mask_non_positive_yield: true
+  augment: true
+  num_workers: 2
+  pin_memory: true
+
+model:
+  mode: "clay_only"
+  use_adm: false
+  use_weather: false
+  use_s1: false
+  use_uav: false
+  use_highres_skip: true
+  dropout: 0.15
+  weather_input_dim: 18
+  weather_out_channels: 48
+  adm_in_channels: 13
+  adm_out_channels: 64
+  clay:
+    target_layers: [6, 12, 18, 24]
+    embed_dim: 1024
+    out_fused_dim: 768
+    temporal_aggregation: "concat_conv"
+    gsd: 10.0
+    use_time: true
+    use_latlon: true
+  decoder:
+    ppm_reduction_dim: 256
+    ppm_bins: [1, 2, 3, 6]
+    out_channels: 1
+
+training:
+  split_protocol: "kfold"
+  n_splits: 10
+  folds_to_run: [1]
+  epochs: 35
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 2.0e-2
+  grad_clip_norm: 1.0
+  use_amp: true
+  use_data_parallel: true
