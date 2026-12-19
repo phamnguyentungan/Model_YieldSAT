@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import re
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -112,9 +113,12 @@ class YieldSatDataset(Dataset):
         years_set = {int(y) for y in years} if years else None
 
         records = []
-        for meta_path in sorted(self.root_dir.rglob("metadata-*.json")):
-            field_dir = meta_path.parent
+        candidate_dirs = self._discover_field_dirs(self.root_dir, countries_set, crops_set)
+        for field_dir in candidate_dirs:
             fid = field_dir.name
+            meta_path = field_dir / f"metadata-{fid}.json"
+            if not meta_path.exists():
+                continue
             has_weather = (field_dir / "weather" / f"{fid}.csv").exists()
             has_yield = (field_dir / "yield_masks" / YIELD_FILENAME).exists()
             if not (has_weather and has_yield):
@@ -170,6 +174,60 @@ class YieldSatDataset(Dataset):
             f"Farms={len(set(self.farm_ids.tolist()))} | "
             f"Years={sorted(set(self.years.tolist()))} | Crops={crop_counts}"
         )
+
+    @staticmethod
+    def _discover_field_dirs(
+        root_dir: Path,
+        countries_set: Optional[set],
+        crops_set: Optional[set],
+        max_depth: int = 4,
+    ) -> List[Path]:
+        """
+        Fast directory scanner avoiding `rglob` descent into `s2_images/`, `scl_masks/`,
+        `dem/`, `soil/`, `weather/`, `yield_masks/` (39k+ files on Kaggle GCS FUSE).
+        """
+        skip_subdirs = {"s2_images", "scl_masks", "dem", "soil", "weather", "yield_masks"}
+        known_countries = {"argentina", "brazil", "germany", "uruguay"}
+        known_crops = {"corn", "soybean", "wheat", "rapeseed", "rice"}
+        found: List[Path] = []
+
+        def _walk(cur: Path, depth: int) -> None:
+            if depth > max_depth:
+                return
+            try:
+                entries = list(os.scandir(cur))
+            except OSError:
+                return
+
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                name = entry.name
+                lname = name.lower()
+                if lname in skip_subdirs or name.startswith("."):
+                    continue
+
+                # Skip non-matching country directories immediately
+                if countries_set is not None and lname in known_countries and lname not in countries_set:
+                    continue
+
+                p = Path(entry.path)
+                # Fast check: is this a field directory?
+                if "_field" in lname or (p / f"metadata-{name}.json").exists():
+                    # Pre-filter by country/crop tokens in folder name to avoid extra I/O
+                    tokens = set(lname.split("_"))
+                    if countries_set is not None and (tokens & known_countries) and not (tokens & countries_set):
+                        continue
+                    if crops_set is not None and (tokens & known_crops) and not (tokens & crops_set):
+                        continue
+                    found.append(p)
+                    continue
+
+                _walk(p, depth + 1)
+
+        _walk(root_dir, 0)
+        found.sort()
+        return found
 
     def __len__(self) -> int:
         return len(self.field_paths)
@@ -418,8 +476,11 @@ def fit_normalization_stats(
     adm_sq_sum: Optional[np.ndarray] = None
     adm_count: Optional[np.ndarray] = None
 
-    for idx in indices:
+    total = len(indices)
+    for step, idx in enumerate(indices, start=1):
         raw = dataset.load_raw_sample(int(idx))
+        if step % 25 == 0 or step == total:
+            print(f"[Norm] Prepared {step}/{total} train fields...", flush=True)
         weather_list.append(raw["weather_stats"])
 
         adm = raw["adm_raw"]  # (C, H, W), may contain NaNs
