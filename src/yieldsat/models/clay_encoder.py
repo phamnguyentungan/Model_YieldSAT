@@ -1,7 +1,8 @@
 """Frozen Clay v1.5 multi-layer feature extractor with real time/latlon and S1 support."""
 
 import math
-from typing import Dict, List, Optional, Sequence
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
@@ -42,6 +43,7 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
         use_time: bool = True,
         use_latlon: bool = True,
         dropout: float = 0.1,
+        metadata_path: Optional[str] = None,
     ):
         super().__init__()
         if ClayMAEModule is None:
@@ -69,7 +71,7 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
             f"(layers={self.target_layers}, embed_dim={embed_dim} -> {out_fused_dim}, "
             f"use_time={use_time}, use_latlon={use_latlon})..."
         )
-        self.clay = ClayMAEModule.load_from_checkpoint(ckpt_path, strict=False)
+        self.clay = self._load_clay(ckpt_path, metadata_path)
 
         # Freeze 100% of Clay pretrained weights
         for param in self.clay.parameters():
@@ -79,7 +81,9 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
         self.blocks = self._find_encoder_blocks()
         self._time_dim = self._infer_meta_dim("time_embed", default=4)
         self._latlon_dim = self._infer_meta_dim("latlon_embed", default=4)
-        self._hook_features: Dict[int, torch.Tensor] = {}
+        # Keyed by (device_str, layer_num) -> safe under nn.DataParallel multi-GPU threads
+        self._hook_features: Dict[Tuple[str, int], torch.Tensor] = {}
+        self._datacube_format: Optional[str] = None  # resolved on first forward
 
         for layer_num, block_idx in zip(self.target_layers, self.target_indices):
             if block_idx >= len(self.blocks):
@@ -120,6 +124,38 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
             )
         else:
             self.temporal_fusion = None
+
+    @staticmethod
+    def _load_clay(ckpt_path: str, metadata_path: Optional[str]):
+        """
+        Load Clay v1.5 with MAE masking DISABLED (mask_ratio=0, shuffle=False) so every
+        patch token is kept in spatial order (required to reshape tokens into a 28x28 grid).
+        """
+        if metadata_path is None:
+            default_meta = Path(__file__).resolve().parents[3] / "configs" / "metadata.yaml"
+            metadata_path = str(default_meta) if default_meta.exists() else "configs/metadata.yaml"
+
+        try:
+            clay = ClayMAEModule.load_from_checkpoint(
+                ckpt_path,
+                strict=False,
+                mask_ratio=0.0,
+                shuffle=False,
+                metadata_path=metadata_path,
+            )
+        except TypeError:
+            clay = ClayMAEModule.load_from_checkpoint(ckpt_path, strict=False)
+
+        # Force-disable masking even if checkpoint hparams override kwargs
+        encoder = getattr(getattr(clay, "model", None), "encoder", None)
+        for obj in (getattr(clay, "model", None), encoder):
+            if obj is None:
+                continue
+            if hasattr(obj, "mask_ratio"):
+                obj.mask_ratio = 0.0
+            if hasattr(obj, "shuffle"):
+                obj.shuffle = False
+        return clay
 
     def _find_encoder_blocks(self) -> nn.ModuleList:
         """Locate Transformer blocks inside the loaded Clay checkpoint."""
@@ -164,9 +200,59 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
     def _get_hook_fn(self, layer_num: int):
         def hook(_module, _inputs, output):
             tensor_out = output[0] if isinstance(output, (tuple, list)) else output
-            self._hook_features[layer_num] = tensor_out.detach()
+            self._hook_features[(str(tensor_out.device), layer_num)] = tensor_out.detach()
 
         return hook
+
+    def _run_encoder(
+        self,
+        win_img: torch.Tensor,
+        time_vec: torch.Tensor,
+        latlon_vec: torch.Tensor,
+        waves: torch.Tensor,
+        gsd: float,
+    ) -> None:
+        """
+        Run frozen Clay encoder. Uses the official Clay v1.5 datacube format
+        (scalar `gsd`, 1D `waves`) and falls back to a batched format if needed.
+        """
+        b = win_img.shape[0]
+        device, dtype = win_img.device, win_img.dtype
+        formats = {
+            "official": {
+                "gsd": torch.tensor(gsd, device=device, dtype=dtype),
+                "waves": waves.to(device=device, dtype=dtype),
+            },
+            "batched": {
+                "gsd": torch.tensor([gsd], device=device, dtype=dtype).expand(b, 1),
+                "waves": waves.to(device=device, dtype=dtype).unsqueeze(0).expand(b, -1),
+            },
+        }
+        order = (
+            [self._datacube_format]
+            if self._datacube_format is not None
+            else ["official", "batched"]
+        )
+
+        last_err: Optional[Exception] = None
+        for name in order:
+            datacube = {
+                "pixels": win_img,
+                "time": time_vec,
+                "latlon": latlon_vec,
+                "platform": "sentinel-2-l2a",
+                **formats[name],
+            }
+            try:
+                with torch.no_grad():
+                    _ = self.clay.model.encoder(datacube)
+                if self._datacube_format is None:
+                    print(f"[Clay] Using '{name}' datacube format.")
+                    self._datacube_format = name
+                return
+            except Exception as err:  # noqa: BLE001
+                last_err = err
+        raise RuntimeError(f"Clay encoder forward failed: {last_err}") from last_err
 
     def train(self, mode: bool = True):
         """Keep Clay backbone frozen in eval mode while trainable heads follow `mode`."""
@@ -202,7 +288,7 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
         latlon: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Run frozen Clay encoder on a single window and return [B, L*D, H_g, W_g]."""
-        self._hook_features.clear()
+        dev_key = str(win_img.device)
         batch_size = win_img.shape[0]
         device = win_img.device
         dtype = win_img.dtype
@@ -217,20 +303,11 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
             latlon, self.use_latlon, batch_size, self._latlon_dim, device, dtype
         )
 
-        datacube = {
-            "pixels": win_img,
-            "time": time_vec,
-            "latlon": latlon_vec,
-            "gsd": torch.tensor([use_gsd], device=device, dtype=dtype).expand(batch_size, 1),
-            "waves": use_waves.to(device=device, dtype=dtype).unsqueeze(0).expand(batch_size, -1),
-        }
-
-        with torch.no_grad():
-            _ = self.clay.model.encoder(datacube)
+        self._run_encoder(win_img, time_vec, latlon_vec, use_waves, use_gsd)
 
         spatial_maps: List[torch.Tensor] = []
         for layer_num in self.target_layers:
-            tokens = self._hook_features[layer_num]
+            tokens = self._hook_features.pop((dev_key, layer_num))
             if tokens.ndim == 3:
                 b_tok, n_tokens, c_embed = tokens.shape
                 grid_size = int(math.isqrt(n_tokens))
@@ -243,9 +320,8 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
                 )
             else:
                 feat_map = tokens
-            spatial_maps.append(feat_map)
+            spatial_maps.append(feat_map.float())
 
-        self._hook_features.clear()
         return torch.cat(spatial_maps, dim=1)
 
     def forward(
