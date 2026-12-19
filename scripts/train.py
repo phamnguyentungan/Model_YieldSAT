@@ -273,6 +273,9 @@ def main() -> None:
             f"(countries={cfg['data'].get('countries')}, crops={cfg['data'].get('crops')})."
         )
 
+    # Pre-build missing cache files in parallel (8 threads) before training starts
+    full_dataset.prebuild_cache(num_workers=8)
+
     split_protocol = cfg["training"].get("split_protocol", "kfold")
     n_splits = int(cfg["training"]["n_splits"])
     splits = build_cv_splits(full_dataset, split_protocol, n_splits, seed)
