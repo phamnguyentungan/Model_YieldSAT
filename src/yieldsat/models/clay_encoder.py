@@ -85,13 +85,30 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
         self._hook_features: Dict[Tuple[str, int], torch.Tensor] = {}
         self._datacube_format: Optional[str] = None  # resolved on first forward
 
+        transformer_mod = getattr(
+            getattr(getattr(self.clay, "model", None), "encoder", None),
+            "transformer",
+            None,
+        )
         for layer_num, block_idx in zip(self.target_layers, self.target_indices):
             if block_idx >= len(self.blocks):
                 raise ValueError(
                     f"Target layer {layer_num} (index {block_idx}) exceeds "
                     f"available encoder blocks ({len(self.blocks)})."
                 )
-            self.blocks[block_idx].register_forward_hook(self._get_hook_fn(layer_num))
+            block = self.blocks[block_idx]
+            if isinstance(block, nn.ModuleList):
+                # Clay v1.5 (vit-pytorch): each entry in `transformer.layers` is
+                # `nn.ModuleList([attn, ff])`, iterated directly without calling `block(x)`.
+                if block_idx + 1 < len(self.blocks):
+                    next_attn = self.blocks[block_idx + 1][0]
+                    next_attn.register_forward_pre_hook(self._get_pre_hook_fn(layer_num))
+                elif transformer_mod is not None:
+                    transformer_mod.register_forward_hook(self._get_hook_fn(layer_num))
+                else:
+                    block[-1].register_forward_hook(self._get_hook_fn(layer_num))
+            else:
+                block.register_forward_hook(self._get_hook_fn(layer_num))
 
         self.register_buffer(
             "s2_waves",
@@ -203,6 +220,13 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
             self._hook_features[(str(tensor_out.device), layer_num)] = tensor_out.detach()
 
         return hook
+
+    def _get_pre_hook_fn(self, layer_num: int):
+        def pre_hook(_module, inputs):
+            tensor_in = inputs[0] if isinstance(inputs, (tuple, list)) else inputs
+            self._hook_features[(str(tensor_in.device), layer_num)] = tensor_in.detach()
+
+        return pre_hook
 
     def _run_encoder(
         self,
