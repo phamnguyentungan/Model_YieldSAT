@@ -9,12 +9,12 @@ build/
 venv/
 
 # Data, Checkpoints & Outputs
-data/
-Both/
-YieldSAT_Output/
-cache*/
-outputs/
-checkpoints/
+/data/
+/Both/
+/YieldSAT_Output/
+/cache*/
+/outputs/
+/checkpoints/
 *.ckpt
 *.pt
 *.pth
