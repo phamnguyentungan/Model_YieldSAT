@@ -57,22 +57,25 @@ class NormalizationStats:
     adm_std: np.ndarray
     weather_mean: np.ndarray
     weather_std: np.ndarray
+    yield_mean: float = 0.0
 
-    def to_dict(self) -> Dict[str, np.ndarray]:
+    def to_dict(self) -> Dict[str, object]:
         return {
             "adm_mean": self.adm_mean,
             "adm_std": self.adm_std,
             "weather_mean": self.weather_mean,
             "weather_std": self.weather_std,
+            "yield_mean": float(self.yield_mean),
         }
 
     @classmethod
-    def from_dict(cls, data: Dict[str, np.ndarray]) -> "NormalizationStats":
+    def from_dict(cls, data: Dict[str, object]) -> "NormalizationStats":
         return cls(
             adm_mean=np.asarray(data["adm_mean"], dtype=np.float32),
             adm_std=np.asarray(data["adm_std"], dtype=np.float32),
             weather_mean=np.asarray(data["weather_mean"], dtype=np.float32),
             weather_std=np.asarray(data["weather_std"], dtype=np.float32),
+            yield_mean=float(data.get("yield_mean", 0.0)),
         )
 
 
@@ -365,13 +368,16 @@ class YieldSatDataset(Dataset):
         yield_arr = np.nan_to_num(yield_arr, nan=0.0).astype(np.float32)
         return adm_raw, yield_arr, yield_mask
 
+    def _cache_path(self, field_id: str) -> Path:
+        return self.cache_dir / f"{field_id}_w{self.num_windows}_v3.npz"
+
     def load_raw_sample(self, idx: int) -> Dict[str, object]:
         """Load raw (unnormalized ADM & weather) preprocessed arrays for a single field."""
         field_dir = self.field_paths[idx]
         field_id = field_dir.name
 
         if self.cache_dir is not None:
-            cache_file = self.cache_dir / f"{field_id}_raw_v2.npz"
+            cache_file = self._cache_path(field_id)
             if cache_file.exists():
                 try:
                     with np.load(cache_file) as data:
@@ -419,8 +425,8 @@ class YieldSatDataset(Dataset):
         farm_id = extract_farm_id(field_id, metadata)
 
         if self.cache_dir is not None:
-            final_path = self.cache_dir / f"{field_id}_raw_v2.npz"
-            tmp_path = self.cache_dir / f".{field_id}_{os.getpid()}.tmp.npz"
+            final_path = self._cache_path(field_id)
+            tmp_path = self.cache_dir / f".{field_id}_w{self.num_windows}_{os.getpid()}.tmp.npz"
             try:
                 with open(tmp_path, "wb") as f_out:
                     np.savez(
@@ -474,7 +480,7 @@ class YieldSatDataset(Dataset):
         missing = [
             idx
             for idx in target_indices
-            if not (self.cache_dir / f"{self.field_paths[idx].name}_raw_v2.npz").exists()
+            if not self._cache_path(self.field_paths[idx].name).exists()
         ]
         if not missing:
             print(
@@ -538,6 +544,8 @@ def fit_normalization_stats(
     adm_sum: Optional[np.ndarray] = None
     adm_sq_sum: Optional[np.ndarray] = None
     adm_count: Optional[np.ndarray] = None
+    yield_sum = 0.0
+    yield_cnt = 0.0
 
     total = len(indices)
     for step, idx in enumerate(indices, start=1):
@@ -545,6 +553,12 @@ def fit_normalization_stats(
         if step % 50 == 0 or step == total:
             print(f"[Norm] Computed stats on {step}/{total} train fields...", flush=True)
         weather_list.append(raw["weather_stats"])
+
+        y_arr = raw["target_yield"]
+        y_mask = (raw["yield_mask"] > 0.5) & np.isfinite(y_arr)
+        if y_mask.any():
+            yield_sum += float(y_arr[y_mask].astype(np.float64).sum())
+            yield_cnt += float(y_mask.sum())
 
         adm = raw["adm_raw"]  # (C, H, W), may contain NaNs
         valid = np.isfinite(adm)
@@ -571,12 +585,14 @@ def fit_normalization_stats(
     adm_var = np.maximum((adm_sq_sum / safe_cnt) - (adm_mean.astype(np.float64) ** 2), 0.0)
     adm_std = np.sqrt(adm_var).astype(np.float32)
     adm_std = np.where(adm_std < 1e-6, 1.0, adm_std)
+    yield_mean = float(yield_sum / max(yield_cnt, 1.0))
 
     return NormalizationStats(
         adm_mean=adm_mean,
         adm_std=adm_std,
         weather_mean=weather_mean,
         weather_std=weather_std,
+        yield_mean=yield_mean,
     )
 
 

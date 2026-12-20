@@ -97,6 +97,7 @@ def parse_args() -> argparse.Namespace:
         help="CV split protocol: 'kfold' (10-fold CV), 'loro' (by farm), or 'loyo' (by year).",
     )
     parser.add_argument("--n-splits", type=int, default=None, help="Override number of folds.")
+    parser.add_argument("--num-windows", type=int, default=None, help="Override S2 phenology windows (e.g. 6).")
     parser.add_argument("--epochs", type=int, default=None, help="Override number of epochs.")
     parser.add_argument("--batch-size", type=int, default=None, help="Override batch size.")
     parser.add_argument("--lr", type=float, default=None, help="Override learning rate.")
@@ -226,6 +227,8 @@ def main() -> None:
         cfg["training"]["split_protocol"] = args.split
     if args.n_splits is not None:
         cfg["training"]["n_splits"] = args.n_splits
+    if args.num_windows is not None:
+        cfg["data"]["num_windows"] = args.num_windows
     if args.epochs is not None:
         cfg["training"]["epochs"] = args.epochs
     if args.batch_size is not None:
@@ -321,7 +324,17 @@ def main() -> None:
             pin_memory=pin_memory,
         )
 
-        model: nn.Module = build_model(cfg, cfg["paths"]["clay_ckpt"]).to(device)
+        raw_model = build_model(cfg, cfg["paths"]["clay_ckpt"]).to(device)
+        raw_model.init_output_bias(stats.yield_mean)
+        print(f"[Model] Initialized output bias to train mean yield = {stats.yield_mean:.3f} t/ha")
+
+        param_groups = raw_model.get_optimizer_param_groups(
+            lr=float(cfg["training"]["lr"]),
+            weight_decay=float(cfg["training"]["weight_decay"]),
+            gate_lr_mult=float(cfg["training"].get("gate_lr_mult", 20.0)),
+        )
+
+        model: nn.Module = raw_model
         if n_gpus > 1 and bool(cfg["training"].get("use_data_parallel", True)):
             print(f"[GPU] Wrapping model with DataParallel across {n_gpus} GPUs.")
             model = nn.DataParallel(model)
@@ -330,12 +343,10 @@ def main() -> None:
         n_trainable = sum(p.numel() for p in trainable_params)
         print(f"[Model] Trainable parameters: {n_trainable:,}")
 
-        criterion = MaskedMSELoss()
-        optimizer = AdamW(
-            trainable_params,
-            lr=float(cfg["training"]["lr"]),
-            weight_decay=float(cfg["training"]["weight_decay"]),
+        criterion = MaskedMSELoss(
+            field_loss_weight=float(cfg["training"].get("field_loss_weight", 0.5))
         )
+        optimizer = AdamW(param_groups)
         scheduler = CosineAnnealingLR(optimizer, T_max=epochs)
         scaler = (
             torch.amp.GradScaler("cuda")
@@ -440,7 +451,7 @@ def main() -> None:
         )
 
         # Free GPU VRAM cleanly before instantiating the next fold's model
-        del model, optimizer, scheduler, scaler, train_loader, val_loader
+        del raw_model, model, optimizer, scheduler, scaler, train_loader, val_loader
         gc.collect()
         if device.type == "cuda":
             torch.cuda.empty_cache()

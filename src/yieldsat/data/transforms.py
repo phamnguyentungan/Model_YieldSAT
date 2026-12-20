@@ -140,11 +140,12 @@ def extract_raw_weather_features(
     crop_type: str,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
-    Extract unnormalized seasonal weather statistics and crop metadata.
+    Extract unnormalized seasonal + 3-stage (early/mid/late) weather statistics and crop metadata.
 
     Returns:
-        weather_meta: shape (2,) -> [c3_c4_code, duration_days / 100.0]
-        weather_stats: shape (16,) -> [mean, std, min, max] x 4 weather variables
+        weather_meta:  shape (2,)  -> [c3_c4_code, duration_days / 100.0]
+        weather_stats: shape (28,) -> 16 whole-season [mean, std, min, max] x 4 vars
+                                      + 12 per-stage (early/mid/late) [Tmean, Tmax, Tmin, Prec_sum]
     """
     df = pd.read_csv(weather_csv_path)
     date_col = "date" if "date" in df.columns else df.columns[0]
@@ -185,6 +186,41 @@ def extract_raw_weather_features(
                 )
         else:
             stats.extend([0.0, 0.0, 0.0, 0.0])
+
+    # 3-stage phenology weather summaries (early 0-35%, mid 35-70%, late 70-100%)
+    total_days = max(1, (harvest_date - seeding_date).days)
+    stage_edges = [
+        (seeding_date, seeding_date + pd.Timedelta(days=int(total_days * 0.35))),
+        (
+            seeding_date + pd.Timedelta(days=int(total_days * 0.35)),
+            seeding_date + pd.Timedelta(days=int(total_days * 0.70)),
+        ),
+        (seeding_date + pd.Timedelta(days=int(total_days * 0.70)), harvest_date),
+    ]
+    for s_idx, (s_start, s_end) in enumerate(stage_edges):
+        if s_idx == 2:
+            sub = season_df.loc[(season_df[date_col] >= s_start) & (season_df[date_col] <= s_end)]
+        else:
+            sub = season_df.loc[(season_df[date_col] >= s_start) & (season_df[date_col] < s_end)]
+        if sub.empty:
+            sub = season_df
+
+        def _safe_stat(col_name: str, fn) -> float:
+            if col_name not in sub.columns:
+                return 0.0
+            arr = sub[col_name].to_numpy(dtype=np.float32)
+            if arr.size == 0 or np.all(np.isnan(arr)):
+                return 0.0
+            return float(fn(arr))
+
+        stats.extend(
+            [
+                _safe_stat("Temp_mean", np.nanmean),
+                _safe_stat("Temp_max", np.nanmax),
+                _safe_stat("Temp_min", np.nanmin),
+                _safe_stat("Total_prec", np.nansum),
+            ]
+        )
 
     c3_c4_code = 1.0 if any(c in crop_type.lower() for c in ("corn", "maize")) else 0.0
     duration_days = max(1, (harvest_date - seeding_date).days)

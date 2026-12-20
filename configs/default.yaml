@@ -1,4 +1,5 @@
-# YieldSAT Full Multimodal Configuration (S2 + High-Res 10m Skip + ADM + Weather)
+# YieldSAT Full Multimodal Configuration
+# S2 (6 windows) + 10m S2/NDVI/NDRE/NDWI Skip + Multi-Scale 10m/20m/40m/80m ADM Attention + 3-Stage Weather FiLM
 # Recommended 5 benchmark subsets:
 #   - ARG-S: countries: ["Argentina"], crops: ["soybean"]
 #   - ARG-C: countries: ["Argentina"], crops: ["corn"]
@@ -9,9 +10,9 @@
 seed: 42
 
 paths:
-  data_dir: "/kaggle/input/yieldsat-raw/Raw"
-  clay_ckpt: "/kaggle/input/clay-v1-5/clay-v1.5.ckpt"
-  cache_dir: "/kaggle/working/cache_yieldsat_v2"
+  data_dir: "/kaggle/input/datasets/phamnguyentungan/yieldsat-argentina"
+  clay_ckpt: "/tmp/clay-v1.5.ckpt"
+  cache_dir: "/kaggle/working/cache_v3"
   output_dir: "/kaggle/working/outputs/full_arg_s"
 
 data:
@@ -19,7 +20,7 @@ data:
   crops: ["soybean"]
   qualities: null          # Optional: ["good", "average"]
   target_size: [224, 224]
-  num_windows: 3
+  num_windows: 6           # 6 phenological windows across the growing season
   mask_non_positive_yield: true
   augment: true            # Synchronized D4 flips & 90-deg rotations on train split
   num_workers: 2
@@ -31,9 +32,9 @@ model:
   use_weather: true
   use_s1: false            # Plug-and-Play Sentinel-1 (ready for Vietnam Rice DA)
   use_uav: false           # Plug-and-Play UAV branch (ready for Vietnam Rice DA)
-  use_highres_skip: true   # 10m multi-scale skip connection from S2 into UperNetDecoder
-  dropout: 0.15
-  weather_input_dim: 18
+  use_highres_skip: true   # 10m multi-scale skip connection (S2+NDVI/NDRE/NDWI + ADM)
+  dropout: 0.05
+  weather_input_dim: 30    # 2 meta + 16 whole-season + 12 3-stage (early/mid/late)
   weather_out_channels: 48
   adm_in_channels: 13
   adm_out_channels: 64
@@ -57,10 +58,12 @@ training:
   split_protocol: "kfold"  # "kfold" (10-fold CV), "loro" (by farm), or "loyo" (by year)
   n_splits: 10
   folds_to_run: [1]        # e.g. [1] for smoke test, or null / --all-folds for all folds
-  epochs: 35
+  epochs: 50
   batch_size: 8
-  lr: 1.0e-4
-  weight_decay: 2.0e-2
+  lr: 2.0e-4
+  gate_lr_mult: 20.0       # Separate higher LR (and wd=0) so Zero-Init gates open freely
+  weight_decay: 1.0e-2
+  field_loss_weight: 0.5   # Dual Pixel + Field-Mean MaskedMSELoss
   grad_clip_norm: 1.0
   use_amp: true
   use_data_parallel: true

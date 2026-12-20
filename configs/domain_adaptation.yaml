@@ -5,14 +5,14 @@
 seed: 42
 
 paths:
-  data_dir: "/kaggle/input/yieldsat-raw/Raw"
-  clay_ckpt: "/kaggle/input/clay-v1-5/clay-v1.5.ckpt"
-  cache_dir: "/kaggle/working/cache_yieldsat_v2"
+  data_dir: "/kaggle/input/datasets/phamnguyentungan/yieldsat-argentina"
+  clay_ckpt: "/tmp/clay-v1.5.ckpt"
+  cache_dir: "/kaggle/working/cache_v3"
   output_dir: "/kaggle/working/outputs/da_arg_w_to_deu_w"
 
 data:
   target_size: [224, 224]
-  num_windows: 3
+  num_windows: 6
   mask_non_positive_yield: true
   num_workers: 2
   pin_memory: true
@@ -24,8 +24,8 @@ model:
   use_s1: false            # Set true when adapting to Vietnam Rice with Sentinel-1 VV/VH
   use_uav: false           # Set true when adapting to Vietnam Rice with UAV imagery
   use_highres_skip: true
-  dropout: 0.15
-  weather_input_dim: 18
+  dropout: 0.05
+  weather_input_dim: 30
   weather_out_channels: 48
   adm_in_channels: 13
   adm_out_channels: 64
@@ -47,7 +47,10 @@ model:
 
 training:
   batch_size: 8
-  weight_decay: 2.0e-2
+  weight_decay: 1.0e-2
+  gate_lr_mult: 20.0
+  field_loss_weight: 0.5
+  use_data_parallel: true
 
 domain_adaptation:
   method: "few_shot"       # "zero_shot", "uda_coral", or "few_shot"
@@ -58,5 +61,5 @@ domain_adaptation:
   use_target_norm: true    # Fit ADM/Weather normalization on target inputs (no labels needed)
   few_shot_ratio: 0.10     # Fraction of target fields used for fine-tuning in `few_shot`
   coral_weight: 0.5        # Deep CORAL feature alignment weight in `uda_coral`
-  epochs: 20
-  lr: 5.0e-5
+  epochs: 25
+  lr: 1.0e-4

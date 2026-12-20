@@ -212,7 +212,9 @@ def main() -> None:
     batch_size = int(cfg["training"]["batch_size"])
     num_workers = int(cfg["data"].get("num_workers", 2))
     pin_memory = bool(cfg["data"].get("pin_memory", True)) and device.type == "cuda"
-    criterion = MaskedMSELoss()
+    criterion = MaskedMSELoss(
+        field_loss_weight=float(cfg["training"].get("field_loss_weight", 0.5))
+    )
 
     if method == "zero_shot":
         eval_ds = NormalizedSubset(target_ds, all_target_idx, tgt_stats, augment=False)
@@ -260,9 +262,11 @@ def main() -> None:
         coral_weight = float(da_cfg.get("coral_weight", 0.5))
         da_criterion = DeepCORALLoss()
         optimizer = AdamW(
-            [p for p in model.parameters() if p.requires_grad],
-            lr=float(da_cfg.get("lr", 5e-5)),
-            weight_decay=float(cfg["training"]["weight_decay"]),
+            unwrap_model(model).get_optimizer_param_groups(
+                lr=float(da_cfg.get("lr", 5e-5)),
+                weight_decay=float(cfg["training"]["weight_decay"]),
+                gate_lr_mult=float(cfg["training"].get("gate_lr_mult", 20.0)),
+            )
         )
         scheduler = CosineAnnealingLR(optimizer, T_max=epochs)
         scaler = torch.amp.GradScaler("cuda") if device.type == "cuda" else None
@@ -332,9 +336,11 @@ def main() -> None:
 
         epochs = int(da_cfg.get("epochs", 20))
         optimizer = AdamW(
-            [p for p in model.parameters() if p.requires_grad],
-            lr=float(da_cfg.get("lr", 5e-5)),
-            weight_decay=float(cfg["training"]["weight_decay"]),
+            unwrap_model(model).get_optimizer_param_groups(
+                lr=float(da_cfg.get("lr", 5e-5)),
+                weight_decay=float(cfg["training"]["weight_decay"]),
+                gate_lr_mult=float(cfg["training"].get("gate_lr_mult", 20.0)),
+            )
         )
         scheduler = CosineAnnealingLR(optimizer, T_max=epochs)
         scaler = torch.amp.GradScaler("cuda") if device.type == "cuda" else None

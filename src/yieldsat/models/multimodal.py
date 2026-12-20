@@ -1,6 +1,6 @@
 """Plug-and-Play Multimodal Crop Yield Prediction Model (Clay-only, Full, + S1/UAV DA ready)."""
 
-from typing import Dict, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -24,14 +24,14 @@ class MultimodalYieldModel(nn.Module):
 
     Core (always active, shape-invariant across all experiments & DA transfers):
       - Clay v1.5 S2 Multi-Layer Aggregator -> [B, clay_out_dim, 28, 28]
-      - Optional HighResS2SkipEncoder -> 10m/20m/40m skip maps
+      - HighResS2SkipEncoder (10m S2 + NDVI/NDRE/NDWI) -> 10m/20m/40m skip maps
       - UperNetDecoder -> [B, 1, 224, 224]
 
-    Optional Modality Branches (fused via Zero-Init Gated Residual):
-      - ADM (DEM + Soil 2D-CNN)       [enabled in `full` mode]
-      - Weather (ERA5 + Crop MLP)     [enabled in `full` mode]
-      - Sentinel-1 (shared Clay SAR)  [ready for Vietnam Rice DA: `use_s1=True`]
-      - UAV (high-res RGB/MS CNN)     [ready for Vietnam Rice DA: `use_uav=True`]
+    Optional Modality Branches (fused via Zero-Init Attention / FiLM):
+      - ADM (DEM + Soil multi-scale 2D-CNN) -> 28x28 + 10m/20m/40m high-res skips
+      - Weather (3-stage ERA5 + Crop MLP)   -> Zero-Init FiLM modulation
+      - Sentinel-1 (shared Clay SAR)        -> ready for Vietnam Rice DA (`use_s1=True`)
+      - UAV (high-res RGB/MS CNN)           -> ready for Vietnam Rice DA (`use_uav=True`)
     """
 
     def __init__(
@@ -43,14 +43,14 @@ class MultimodalYieldModel(nn.Module):
         use_s1: bool = False,
         use_uav: bool = False,
         use_highres_skip: bool = True,
-        weather_input_dim: int = 18,
+        weather_input_dim: int = 30,
         weather_out_channels: int = 48,
         adm_in_channels: int = 13,
         adm_out_channels: int = 64,
         s1_out_channels: int = 256,
         uav_in_channels: int = 4,
         uav_out_channels: int = 64,
-        num_windows: int = 3,
+        num_windows: int = 6,
         clay_target_layers: Sequence[int] = (6, 12, 18, 24),
         clay_embed_dim: int = 1024,
         clay_out_dim: int = 768,
@@ -61,7 +61,7 @@ class MultimodalYieldModel(nn.Module):
         ppm_reduction_dim: int = 256,
         ppm_bins: Sequence[int] = (1, 2, 3, 6),
         out_channels: int = 1,
-        dropout: float = 0.15,
+        dropout: float = 0.05,
     ):
         super().__init__()
         mode = mode.lower().strip()
@@ -82,7 +82,7 @@ class MultimodalYieldModel(nn.Module):
         self.use_highres_skip = use_highres_skip
         self.clay_out_dim = clay_out_dim
 
-        # --- Core S2 Backbone + High-Res Skip + Decoder ---
+        # --- Core S2 Backbone + High-Res 10m Skip (S2 + NDVI/NDRE/NDWI) + Decoder ---
         self.clay_backbone = OfficialClayS2MultiLayerAggregator(
             ckpt_path=ckpt_path,
             num_windows=num_windows,
@@ -97,7 +97,7 @@ class MultimodalYieldModel(nn.Module):
         )
 
         self.highres_s2_skip = (
-            HighResS2SkipEncoder(in_channels=num_windows * 10, dropout=dropout)
+            HighResS2SkipEncoder(num_windows=num_windows)
             if use_highres_skip
             else None
         )
@@ -116,22 +116,32 @@ class MultimodalYieldModel(nn.Module):
             self.adm_cnn = Auxiliary2DCNN(
                 in_channels=adm_in_channels,
                 out_channels=adm_out_channels,
-                dropout=dropout,
             )
             self.adm_gate = ZeroInitAttentionFusion(
                 in_channels=adm_out_channels,
                 target_channels=clay_out_dim,
                 dropout=dropout,
             )
+            if use_highres_skip:
+                self.adm_skip_56_gate = ZeroInitAttentionFusion(128, 128, dropout=0.0)
+                self.adm_skip_112_gate = ZeroInitAttentionFusion(64, 64, dropout=0.0)
+                self.adm_skip_224_gate = ZeroInitAttentionFusion(32, 32, dropout=0.0)
+            else:
+                self.adm_skip_56_gate = None
+                self.adm_skip_112_gate = None
+                self.adm_skip_224_gate = None
         else:
             self.adm_cnn = None
             self.adm_gate = None
+            self.adm_skip_56_gate = None
+            self.adm_skip_112_gate = None
+            self.adm_skip_224_gate = None
 
         if self.use_weather:
             self.weather_mlp = WeatherCropMLP(
                 input_dim=weather_input_dim,
                 out_channels=weather_out_channels,
-                dropout=max(dropout, 0.25),
+                dropout=max(dropout, 0.15),
                 tile_spatial=False,
             )
             self.weather_gate = ZeroInitFiLMFusion(
@@ -164,7 +174,6 @@ class MultimodalYieldModel(nn.Module):
             self.uav_branch = UAVHighResEncoder(
                 in_channels=uav_in_channels,
                 out_channels=uav_out_channels,
-                dropout=dropout,
             )
             self.uav_gate = ZeroInitAttentionFusion(
                 in_channels=uav_out_channels,
@@ -172,7 +181,7 @@ class MultimodalYieldModel(nn.Module):
                 dropout=dropout,
             )
             self.uav_skip_gate = (
-                ZeroInitAttentionFusion(in_channels=32, target_channels=32, dropout=dropout)
+                ZeroInitAttentionFusion(in_channels=32, target_channels=32, dropout=0.0)
                 if use_highres_skip
                 else None
             )
@@ -180,6 +189,44 @@ class MultimodalYieldModel(nn.Module):
             self.uav_branch = None
             self.uav_gate = None
             self.uav_skip_gate = None
+
+    def init_output_bias(self, mean_yield: float) -> None:
+        """Initialize decoder output bias to training-set mean yield (t/ha)."""
+        self.decoder.init_output_bias(mean_yield)
+
+    def get_optimizer_param_groups(
+        self,
+        lr: float,
+        weight_decay: float,
+        gate_lr_mult: float = 20.0,
+    ) -> List[Dict[str, Any]]:
+        """
+        Split trainable parameters so Zero-Init scalar `gate` parameters receive
+        a higher LR (`gate_lr_mult * lr`) and zero weight decay (preventing them
+        from being stuck near 0.0 while preserving zero-init safety at epoch 0).
+        """
+        gate_params: List[nn.Parameter] = []
+        base_params: List[nn.Parameter] = []
+        for name, param in self.named_parameters():
+            if not param.requires_grad:
+                continue
+            if name.endswith(".gate"):
+                gate_params.append(param)
+            else:
+                base_params.append(param)
+
+        groups: List[Dict[str, Any]] = [
+            {"params": base_params, "lr": lr, "weight_decay": weight_decay}
+        ]
+        if gate_params:
+            groups.append(
+                {
+                    "params": gate_params,
+                    "lr": lr * float(gate_lr_mult),
+                    "weight_decay": 0.0,
+                }
+            )
+        return groups
 
     def get_trainable_state_dict(self) -> Dict[str, torch.Tensor]:
         """Return only trainable parameters & buffers (excludes ~5 GB frozen Clay weights)."""
@@ -202,13 +249,19 @@ class MultimodalYieldModel(nn.Module):
         """Inspect learned tanh(gate) contribution of each active optional modality."""
         gates: Dict[str, float] = {}
         if self.adm_gate is not None:
-            gates["adm"] = self.adm_gate.gate_value()
+            gates["adm"] = round(self.adm_gate.gate_value(), 4)
+        if self.adm_skip_224_gate is not None:
+            gates["adm_10m"] = round(self.adm_skip_224_gate.gate_value(), 4)
+        if self.adm_skip_112_gate is not None:
+            gates["adm_20m"] = round(self.adm_skip_112_gate.gate_value(), 4)
+        if self.adm_skip_56_gate is not None:
+            gates["adm_40m"] = round(self.adm_skip_56_gate.gate_value(), 4)
         if self.weather_gate is not None:
-            gates["weather"] = self.weather_gate.gate_value()
+            gates["weather"] = round(self.weather_gate.gate_value(), 4)
         if self.s1_gate is not None:
-            gates["s1"] = self.s1_gate.gate_value()
+            gates["s1"] = round(self.s1_gate.gate_value(), 4)
         if self.uav_gate is not None:
-            gates["uav"] = self.uav_gate.gate_value()
+            gates["uav"] = round(self.uav_gate.gate_value(), 4)
         return gates
 
     def forward(
@@ -228,10 +281,14 @@ class MultimodalYieldModel(nn.Module):
         )
         skips = self.highres_s2_skip(s2_windows) if self.highres_s2_skip is not None else None
 
-        # 2. Optional Plug-and-Play branches via Zero-Init Gated Residual
+        # 2. Optional Plug-and-Play branches via Zero-Init Attention & FiLM
         if self.use_adm and self.adm_cnn is not None and adm is not None:
-            f_adm = self.adm_cnn(adm)
-            f_fused = self.adm_gate(f_fused, f_adm)
+            adm_out = self.adm_cnn(adm)
+            f_fused = self.adm_gate(f_fused, adm_out["feat_28"])
+            if skips is not None and self.adm_skip_224_gate is not None:
+                skips["skip_56"] = self.adm_skip_56_gate(skips["skip_56"], adm_out["skip_56"])
+                skips["skip_112"] = self.adm_skip_112_gate(skips["skip_112"], adm_out["skip_112"])
+                skips["skip_224"] = self.adm_skip_224_gate(skips["skip_224"], adm_out["skip_224"])
 
         if self.use_weather and self.weather_mlp is not None and weather is not None:
             f_weather = self.weather_mlp(weather)

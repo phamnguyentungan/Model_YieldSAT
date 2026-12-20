@@ -5,6 +5,8 @@ from typing import Dict, Optional
 import torch
 import torch.nn as nn
 
+from yieldsat.data.constants import CLAY_MEAN, CLAY_STD
+
 
 class ZeroInitAttentionFusion(nn.Module):
     """
@@ -12,11 +14,12 @@ class ZeroInitAttentionFusion(nn.Module):
         out = base + tanh(gate) * (c_att * s_att * proj(extra))
 
     - Channel Attention (SE-style): reweights each feature channel based on global
-      context of both `base` (Clay S2) and `extra` (ADM / S1 / UAV).
+      context of both `base` and `extra`.
     - Spatial Attention (CBAM-style): produces a [B, 1, H, W] spatial importance map
       so the model can trust auxiliary branches (e.g. ADM or S1) more at cloudy/difficult pixels.
     - Zero-init `gate`: contributes 0.0 at epoch 0 so pretrained Core weights are
       preserved intact when plugging in new modalities during Domain Adaptation.
+      Train `gate` with higher LR (e.g. 20x) and zero weight_decay so it opens freely.
     """
 
     def __init__(
@@ -24,16 +27,18 @@ class ZeroInitAttentionFusion(nn.Module):
         in_channels: int,
         target_channels: int,
         reduction: int = 8,
-        dropout: float = 0.1,
+        dropout: float = 0.05,
     ):
         super().__init__()
-        self.proj = nn.Sequential(
+        layers = [
             nn.Conv2d(in_channels, target_channels, kernel_size=1, bias=False),
             nn.BatchNorm2d(target_channels),
             nn.ReLU(inplace=True),
-            nn.Dropout2d(p=dropout),
-            nn.Conv2d(target_channels, target_channels, kernel_size=1, bias=True),
-        )
+        ]
+        if dropout > 0.0:
+            layers.append(nn.Dropout2d(p=dropout))
+        layers.append(nn.Conv2d(target_channels, target_channels, kernel_size=1, bias=True))
+        self.proj = nn.Sequential(*layers)
 
         hidden = max(16, target_channels // reduction)
         self.channel_att = nn.Sequential(
@@ -85,11 +90,11 @@ class ZeroInitFiLMFusion(nn.Module):
     Plug-and-Play Feature-wise Linear Modulation (FiLM) with a zero-initialized gate:
         out = base * (1 + tanh(gate) * gamma(cond)) + tanh(gate) * beta(cond)
 
-    Ideal for 1D field-level conditioning vectors such as seasonal Weather + Crop metadata,
+    Ideal for 1D field-level conditioning vectors such as 3-stage seasonal Weather + Crop metadata,
     modulating each Clay spatial feature channel according to growing-season climate.
     """
 
-    def __init__(self, cond_dim: int, target_channels: int, dropout: float = 0.15):
+    def __init__(self, cond_dim: int, target_channels: int, dropout: float = 0.1):
         super().__init__()
         self.film_net = nn.Sequential(
             nn.Linear(cond_dim, target_channels),
@@ -115,15 +120,30 @@ class ZeroInitFiLMFusion(nn.Module):
 
 class HighResS2SkipEncoder(nn.Module):
     """
-    Lightweight 10m multi-scale CNN encoder operating on the Sentinel-2 temporal stack
-    to recover fine pixel-level boundaries lost by Clay's 8x patch downsampling.
+    10m multi-scale CNN encoder operating on Sentinel-2 temporal stacks PLUS physical
+    vegetation/moisture indices (NDVI, NDRE, NDWI) computed per window at 10m resolution.
 
-    Input:  s2_windows [B, W, C=10, 224, 224] -> reshaped to [B, W*10, 224, 224]
+    No Dropout2d is applied on these high-res skip features to preserve sharp pixel regression.
+
+    Input:  s2_windows [B, W, 10, 224, 224] -> augmented with [NDVI, NDRE, NDWI] -> [B, W*13, 224, 224]
     Output: dict of skip feature maps at 224x224 (32ch), 112x112 (64ch), 56x56 (128ch).
     """
 
-    def __init__(self, in_channels: int = 30, dropout: float = 0.1):
+    def __init__(self, num_windows: int = 6):
         super().__init__()
+        in_channels = int(num_windows) * 13  # 10 S2 bands + NDVI + NDRE + NDWI per window
+
+        self.register_buffer(
+            "clay_mean",
+            torch.tensor(CLAY_MEAN, dtype=torch.float32).view(1, 1, 10, 1, 1),
+            persistent=False,
+        )
+        self.register_buffer(
+            "clay_std",
+            torch.tensor(CLAY_STD, dtype=torch.float32).view(1, 1, 10, 1, 1),
+            persistent=False,
+        )
+
         self.stage_224 = nn.Sequential(
             nn.Conv2d(in_channels, 32, kernel_size=3, padding=1, bias=False),
             nn.BatchNorm2d(32),
@@ -136,18 +156,34 @@ class HighResS2SkipEncoder(nn.Module):
             nn.Conv2d(32, 64, kernel_size=3, stride=2, padding=1, bias=False),
             nn.BatchNorm2d(64),
             nn.ReLU(inplace=True),
-            nn.Dropout2d(p=dropout),
         )
         self.stage_56 = nn.Sequential(
             nn.Conv2d(64, 128, kernel_size=3, stride=2, padding=1, bias=False),
             nn.BatchNorm2d(128),
             nn.ReLU(inplace=True),
-            nn.Dropout2d(p=dropout),
         )
 
+    def _append_spectral_indices(self, s2_windows: torch.Tensor) -> torch.Tensor:
+        """Compute NDVI, NDRE, NDWI from Clay-normalized S2 bands (B04=2, B05=3, B08=6, B11=8)."""
+        mean = self.clay_mean.to(device=s2_windows.device, dtype=s2_windows.dtype)
+        std = self.clay_std.to(device=s2_windows.device, dtype=s2_windows.dtype)
+        raw = (s2_windows * std + mean).clamp(min=0.0)
+
+        red = raw[:, :, 2:3]
+        re1 = raw[:, :, 3:4]
+        nir = raw[:, :, 6:7]
+        swir16 = raw[:, :, 8:9]
+
+        eps = 1e-4
+        ndvi = (nir - red) / (nir + red + eps)
+        ndre = (nir - re1) / (nir + re1 + eps)
+        ndwi = (nir - swir16) / (nir + swir16 + eps)
+        return torch.cat([s2_windows, ndvi, ndre, ndwi], dim=2)
+
     def forward(self, s2_windows: torch.Tensor) -> Dict[str, torch.Tensor]:
-        b, w, c, h, wd = s2_windows.shape
-        x = s2_windows.reshape(b, w * c, h, wd)
+        enriched = self._append_spectral_indices(s2_windows)
+        b, w, c, h, wd = enriched.shape
+        x = enriched.reshape(b, w * c, h, wd)
         s224 = self.stage_224(x)
         s112 = self.stage_112(s224)
         s56 = self.stage_56(s112)
@@ -155,14 +191,14 @@ class HighResS2SkipEncoder(nn.Module):
 
 
 class WeatherCropMLP(nn.Module):
-    """Encodes seasonal weather + crop metadata into a compact conditioning embedding."""
+    """Encodes seasonal + 3-stage weather + crop metadata into a compact embedding."""
 
     def __init__(
         self,
-        input_dim: int = 18,
+        input_dim: int = 30,
         out_channels: int = 48,
         target_size: int = 28,
-        dropout: float = 0.3,
+        dropout: float = 0.2,
         tile_spatial: bool = False,
     ):
         super().__init__()
@@ -188,25 +224,41 @@ class WeatherCropMLP(nn.Module):
 
 
 class Auxiliary2DCNN(nn.Module):
-    """Downsamples 224x224 DEM & Soil rasters (8x) to 28x28 spatial features."""
+    """
+    Multi-scale 2D-CNN encoder for DEM (5ch) + Soil (8ch) rasters.
+    Produces both 28x28 semantic features AND high-res 10m/20m/40m skip maps so
+    micro-topography (dem, slope, twi) and soil properties directly sharpen pixel predictions.
+    """
 
-    def __init__(self, in_channels: int = 13, out_channels: int = 64, dropout: float = 0.1):
+    def __init__(self, in_channels: int = 13, out_channels: int = 64):
         super().__init__()
-        self.net = nn.Sequential(
-            nn.Conv2d(in_channels, 32, kernel_size=3, stride=2, padding=1, bias=False),
+        self.stage_224 = nn.Sequential(
+            nn.Conv2d(in_channels, 32, kernel_size=3, padding=1, bias=False),
             nn.BatchNorm2d(32),
             nn.ReLU(inplace=True),
+        )
+        self.stage_112 = nn.Sequential(
             nn.Conv2d(32, 64, kernel_size=3, stride=2, padding=1, bias=False),
             nn.BatchNorm2d(64),
             nn.ReLU(inplace=True),
-            nn.Dropout2d(p=dropout),
-            nn.Conv2d(64, out_channels, kernel_size=3, stride=2, padding=1, bias=False),
+        )
+        self.stage_56 = nn.Sequential(
+            nn.Conv2d(64, 128, kernel_size=3, stride=2, padding=1, bias=False),
+            nn.BatchNorm2d(128),
+            nn.ReLU(inplace=True),
+        )
+        self.stage_28 = nn.Sequential(
+            nn.Conv2d(128, out_channels, kernel_size=3, stride=2, padding=1, bias=False),
             nn.BatchNorm2d(out_channels),
             nn.ReLU(inplace=True),
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)
+    def forward(self, x: torch.Tensor) -> Dict[str, torch.Tensor]:
+        s224 = self.stage_224(x)
+        s112 = self.stage_112(s224)
+        s56 = self.stage_56(s112)
+        s28 = self.stage_28(s56)
+        return {"skip_224": s224, "skip_112": s112, "skip_56": s56, "feat_28": s28}
 
 
 class ClayS1BranchEncoder(nn.Module):
@@ -220,16 +272,18 @@ class ClayS1BranchEncoder(nn.Module):
         in_concat_dim: int,
         out_channels: int = 256,
         gsd: float = 10.0,
-        dropout: float = 0.1,
+        dropout: float = 0.05,
     ):
         super().__init__()
         self.gsd = float(gsd)
-        self.proj = nn.Sequential(
+        layers = [
             nn.Conv2d(in_concat_dim, out_channels, kernel_size=1, bias=False),
             nn.BatchNorm2d(out_channels),
             nn.ReLU(inplace=True),
-            nn.Dropout2d(p=dropout),
-        )
+        ]
+        if dropout > 0.0:
+            layers.append(nn.Dropout2d(p=dropout))
+        self.proj = nn.Sequential(*layers)
 
     def forward(
         self,
@@ -261,7 +315,7 @@ class UAVHighResEncoder(nn.Module):
     Ready for Vietnam Rice Domain Adaptation.
     """
 
-    def __init__(self, in_channels: int = 4, out_channels: int = 64, dropout: float = 0.1):
+    def __init__(self, in_channels: int = 4, out_channels: int = 64):
         super().__init__()
         self.stage_224 = nn.Sequential(
             nn.Conv2d(in_channels, 32, kernel_size=3, padding=1, bias=False),
@@ -275,7 +329,6 @@ class UAVHighResEncoder(nn.Module):
             nn.Conv2d(48, 64, kernel_size=3, stride=2, padding=1, bias=False),
             nn.BatchNorm2d(64),
             nn.ReLU(inplace=True),
-            nn.Dropout2d(p=dropout),
             nn.Conv2d(64, out_channels, kernel_size=3, stride=2, padding=1, bias=False),
             nn.BatchNorm2d(out_channels),
             nn.ReLU(inplace=True),

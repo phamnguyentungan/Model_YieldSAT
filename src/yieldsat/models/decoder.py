@@ -62,7 +62,7 @@ class UperNetDecoder(nn.Module):
         ppm_reduction_dim: int = 256,
         ppm_bins: Sequence[int] = (1, 2, 3, 6),
         use_highres_skip: bool = True,
-        dropout: float = 0.1,
+        dropout: float = 0.05,
     ):
         super().__init__()
         self.use_highres_skip = use_highres_skip
@@ -74,19 +74,20 @@ class UperNetDecoder(nn.Module):
             bins=ppm_bins,
         )
 
-        self.bottleneck = nn.Sequential(
+        bottleneck_layers = [
             nn.Conv2d(ppm_out_dim, 256, kernel_size=3, padding=1, bias=False),
             nn.BatchNorm2d(256),
             nn.ReLU(inplace=True),
-            nn.Dropout2d(p=dropout),
-        )
+        ]
+        if dropout > 0.0:
+            bottleneck_layers.append(nn.Dropout2d(p=dropout))
+        self.bottleneck = nn.Sequential(*bottleneck_layers)
 
         in_56 = 256 + (128 if use_highres_skip else 0)
         self.up_56 = nn.Sequential(
             nn.Conv2d(in_56, 128, kernel_size=3, padding=1, bias=False),
             nn.BatchNorm2d(128),
             nn.ReLU(inplace=True),
-            nn.Dropout2d(p=dropout),
         )
 
         in_112 = 128 + (64 if use_highres_skip else 0)
@@ -103,6 +104,12 @@ class UperNetDecoder(nn.Module):
             nn.ReLU(inplace=True),
             nn.Conv2d(32, out_channels, kernel_size=1),
         )
+
+    def init_output_bias(self, value: float) -> None:
+        """Initialize final regression head bias to training-set mean yield (t/ha)."""
+        final_conv = self.up_224[-1]
+        if isinstance(final_conv, nn.Conv2d) and final_conv.bias is not None:
+            nn.init.constant_(final_conv.bias, float(value))
 
     def forward(
         self,
