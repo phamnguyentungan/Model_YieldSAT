@@ -19,9 +19,12 @@ Examples (Kaggle):
 """
 
 import argparse
+import gc
 import json
+import math
 from pathlib import Path
 import sys
+import time
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
@@ -306,6 +309,7 @@ def main() -> None:
             train_ds,
             batch_size=batch_size,
             shuffle=True,
+            drop_last=(len(train_ds) >= batch_size),
             num_workers=num_workers,
             pin_memory=pin_memory,
         )
@@ -347,6 +351,7 @@ def main() -> None:
         history_rows: List[Dict[str, Any]] = []
 
         for epoch in range(1, epochs + 1):
+            t_ep = time.perf_counter()
             train_loss = train_one_epoch(
                 model=model,
                 loader=train_loader,
@@ -362,6 +367,7 @@ def main() -> None:
                 model, val_loader, criterion, device
             )
             lr_now = scheduler.get_last_lr()[0]
+            ep_sec = time.perf_counter() - t_ep
 
             history_rows.append(
                 {
@@ -373,19 +379,25 @@ def main() -> None:
                     "field_R2": val_metrics["field_R2"],
                     "field_RMSE": val_metrics["field_RMSE"],
                     "lr": lr_now,
+                    "epoch_sec": ep_sec,
                 }
             )
 
             print(
-                f"Epoch [{epoch:02d}/{epochs:02d}] | "
+                f"Epoch [{epoch:02d}/{epochs:02d}] ({ep_sec:.1f}s) | "
                 f"Train={train_loss:.4f} | Val={val_metrics['val_loss']:.4f} | "
                 f"Pixel R2={val_metrics['pixel_R2']:.4f} RMSE={val_metrics['pixel_RMSE']:.4f} | "
                 f"Field R2={val_metrics['field_R2']:.4f} RMSE={val_metrics['field_RMSE']:.4f} | "
-                f"LR={lr_now:.2e}"
+                f"LR={lr_now:.2e}",
+                flush=True,
             )
 
-            if val_metrics["val_loss"] < best_val_loss:
-                best_val_loss = val_metrics["val_loss"]
+            is_better = math.isfinite(val_metrics["val_loss"]) and (
+                val_metrics["val_loss"] < best_val_loss
+            )
+            if is_better or not best_group_rows:
+                if math.isfinite(val_metrics["val_loss"]):
+                    best_val_loss = val_metrics["val_loss"]
                 best_metrics = val_metrics
                 best_group_rows = group_rows
                 best_field_rows = field_rows
@@ -423,8 +435,15 @@ def main() -> None:
             f"[{fold_name} Best] Pixel R2={best_metrics.get('pixel_R2', 0.0):.4f} "
             f"RMSE={best_metrics.get('pixel_RMSE', float('nan')):.4f} | "
             f"Field R2={best_metrics.get('field_R2', 0.0):.4f} "
-            f"RMSE={best_metrics.get('field_RMSE', float('nan')):.4f}{gate_str}"
+            f"RMSE={best_metrics.get('field_RMSE', float('nan')):.4f}{gate_str}",
+            flush=True,
         )
+
+        # Free GPU VRAM cleanly before instantiating the next fold's model
+        del model, optimizer, scheduler, scaler, train_loader, val_loader
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
 
     # Save overall CV summary
     cv_df = pd.DataFrame(all_cv_rows)

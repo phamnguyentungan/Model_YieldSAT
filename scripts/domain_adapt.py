@@ -26,8 +26,10 @@ Examples:
 
 import argparse
 import json
+import math
 from pathlib import Path
 import sys
+import time
 from typing import Any, Dict
 
 import numpy as np
@@ -75,6 +77,13 @@ def parse_args() -> argparse.Namespace:
         choices=["zero_shot", "uda_coral", "few_shot"],
         default=None,
         help="Domain adaptation method.",
+    )
+    parser.add_argument(
+        "--mode",
+        type=str,
+        choices=["clay_only", "full"],
+        default=None,
+        help="Override model mode ('clay_only' or 'full').",
     )
     parser.add_argument("--data-dir", type=str, default=None, help="Override dataset root dir.")
     parser.add_argument("--ckpt-path", type=str, default=None, help="Override Clay checkpoint path.")
@@ -135,6 +144,8 @@ def main() -> None:
 
     if args.method is not None:
         da_cfg["method"] = args.method
+    if args.mode is not None:
+        cfg["model"]["mode"] = args.mode
     if args.data_dir is not None:
         cfg["paths"]["data_dir"] = args.data_dir
     if args.ckpt_path is not None:
@@ -174,6 +185,10 @@ def main() -> None:
     missing, unexpected = unwrap_model(model).load_trainable_state_dict(
         src_payload["trainable_state_dict"], strict=False
     )
+    n_gpus = torch.cuda.device_count() if device.type == "cuda" else 0
+    if n_gpus > 1 and bool(cfg["training"].get("use_data_parallel", True)):
+        print(f"[GPU] Wrapping DA model with DataParallel across {n_gpus} GPUs.")
+        model = nn.DataParallel(model)
     print(f"[DA] Loaded source checkpoint '{args.source_ckpt}'")
     print(f"[DA] Missing trainable keys (new branches, e.g. S1/UAV): {len(missing)} | Unexpected: {len(unexpected)}")
 
@@ -188,6 +203,7 @@ def main() -> None:
     )
     if len(target_ds) == 0:
         raise RuntimeError("Target dataset is empty. Check target_countries/target_crops.")
+    target_ds.prebuild_cache(num_workers=8)
 
     all_target_idx = np.arange(len(target_ds))
     use_target_norm = bool(da_cfg.get("use_target_norm", True))
@@ -215,6 +231,7 @@ def main() -> None:
             crops=da_cfg.get("source_crops"),
             mask_non_positive_yield=bool(cfg["data"]["mask_non_positive_yield"]),
         )
+        source_ds.prebuild_cache(num_workers=8)
         src_loader = DataLoader(
             NormalizedSubset(source_ds, np.arange(len(source_ds)), src_stats, augment=True),
             batch_size=batch_size,
@@ -251,6 +268,7 @@ def main() -> None:
         scaler = torch.amp.GradScaler("cuda") if device.type == "cuda" else None
 
         for epoch in range(1, epochs + 1):
+            t_ep = time.perf_counter()
             tr_loss = train_one_epoch(
                 model=model,
                 loader=src_loader,
@@ -264,11 +282,26 @@ def main() -> None:
             )
             scheduler.step()
             metrics, group_rows, field_rows, sample_vis = evaluate(model, eval_loader, criterion, device)
+            ep_sec = time.perf_counter() - t_ep
             print(
-                f"[UDA-CORAL Epoch {epoch:02d}/{epochs:02d}] Loss={tr_loss:.4f} | "
+                f"[UDA-CORAL Epoch {epoch:02d}/{epochs:02d}] ({ep_sec:.1f}s) Loss={tr_loss:.4f} | "
                 f"Target Pixel R2={metrics['pixel_R2']:.4f} RMSE={metrics['pixel_RMSE']:.4f} | "
-                f"Field R2={metrics['field_R2']:.4f} RMSE={metrics['field_RMSE']:.4f}"
+                f"Field R2={metrics['field_R2']:.4f} RMSE={metrics['field_RMSE']:.4f}",
+                flush=True,
             )
+        base_model = unwrap_model(model)
+        torch.save(
+            {
+                "method": method,
+                "epoch": epochs,
+                "trainable_state_dict": base_model.get_trainable_state_dict(),
+                "gates": base_model.get_gate_values(),
+                "metrics": metrics,
+                "norm_stats": tgt_stats.to_dict(),
+                "config": cfg,
+            },
+            output_dir / "adapted_model.pth",
+        )
 
     elif method == "few_shot":
         ratio = float(da_cfg.get("few_shot_ratio", 0.10))
@@ -280,10 +313,12 @@ def main() -> None:
         print(f"[Few-Shot DA] Adapt fields={len(adapt_idx)} ({ratio*100:.1f}%) | Held-out test={len(test_idx)}")
 
         adapt_stats = fit_normalization_stats(target_ds, adapt_idx) if use_target_norm else src_stats
+        adapt_bs = min(batch_size, len(adapt_idx))
         adapt_loader = DataLoader(
             NormalizedSubset(target_ds, adapt_idx, adapt_stats, augment=True),
-            batch_size=min(batch_size, len(adapt_idx)),
+            batch_size=adapt_bs,
             shuffle=True,
+            drop_last=(len(adapt_idx) > adapt_bs),
             num_workers=num_workers,
             pin_memory=pin_memory,
         )
@@ -308,6 +343,7 @@ def main() -> None:
         metrics, group_rows, field_rows, sample_vis = {}, [], [], None
 
         for epoch in range(1, epochs + 1):
+            t_ep = time.perf_counter()
             tr_loss = train_one_epoch(
                 model=model,
                 loader=adapt_loader,
@@ -318,13 +354,17 @@ def main() -> None:
             )
             scheduler.step()
             ep_metrics, ep_groups, ep_fields, ep_vis = evaluate(model, eval_loader, criterion, device)
+            ep_sec = time.perf_counter() - t_ep
             print(
-                f"[Few-Shot Epoch {epoch:02d}/{epochs:02d}] Loss={tr_loss:.4f} | "
+                f"[Few-Shot Epoch {epoch:02d}/{epochs:02d}] ({ep_sec:.1f}s) Loss={tr_loss:.4f} | "
                 f"Test Pixel R2={ep_metrics['pixel_R2']:.4f} RMSE={ep_metrics['pixel_RMSE']:.4f} | "
-                f"Field R2={ep_metrics['field_R2']:.4f} RMSE={ep_metrics['field_RMSE']:.4f}"
+                f"Field R2={ep_metrics['field_R2']:.4f} RMSE={ep_metrics['field_RMSE']:.4f}",
+                flush=True,
             )
-            if ep_metrics["val_loss"] < best_val:
-                best_val = ep_metrics["val_loss"]
+            is_better = math.isfinite(ep_metrics["val_loss"]) and (ep_metrics["val_loss"] < best_val)
+            if is_better or not group_rows:
+                if math.isfinite(ep_metrics["val_loss"]):
+                    best_val = ep_metrics["val_loss"]
                 metrics, group_rows, field_rows, sample_vis = ep_metrics, ep_groups, ep_fields, ep_vis
                 base_model = unwrap_model(model)
                 torch.save(

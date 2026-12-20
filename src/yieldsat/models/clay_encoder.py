@@ -83,7 +83,8 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
         self._latlon_dim = self._infer_meta_dim("latlon_embed", default=4)
         # Keyed by (device_str, layer_num) -> safe under nn.DataParallel multi-GPU threads
         self._hook_features: Dict[Tuple[str, int], torch.Tensor] = {}
-        self._datacube_format: Optional[str] = None  # resolved on first forward
+        # Mutable 1-element list shared across DataParallel replicas (persists across batches)
+        self._resolved_format: List[Optional[str]] = [None]
 
         transformer_mod = getattr(
             getattr(getattr(self.clay, "model", None), "encoder", None),
@@ -164,14 +165,22 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
             clay = ClayMAEModule.load_from_checkpoint(ckpt_path, strict=False)
 
         # Force-disable masking even if checkpoint hparams override kwargs
-        encoder = getattr(getattr(clay, "model", None), "encoder", None)
-        for obj in (getattr(clay, "model", None), encoder):
+        model = getattr(clay, "model", None)
+        encoder = getattr(model, "encoder", None)
+        for obj in (model, encoder):
             if obj is None:
                 continue
             if hasattr(obj, "mask_ratio"):
                 obj.mask_ratio = 0.0
             if hasattr(obj, "shuffle"):
                 obj.shuffle = False
+
+        # Drop unused MAE pretraining modules (DINOv2 teacher ~1.2GB & MAE decoder)
+        # to save ~3 GB VRAM across 2xT4 and speed up DataParallel replication.
+        if model is not None:
+            for unused_attr in ("teacher", "decoder"):
+                if hasattr(model, unused_attr):
+                    delattr(model, unused_attr)
         return clay
 
     def _find_encoder_blocks(self) -> nn.ModuleList:
@@ -235,6 +244,7 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
         latlon_vec: torch.Tensor,
         waves: torch.Tensor,
         gsd: float,
+        platform: str = "sentinel-2-l2a",
     ) -> None:
         """
         Run frozen Clay encoder. Uses the official Clay v1.5 datacube format
@@ -252,11 +262,8 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
                 "waves": waves.to(device=device, dtype=dtype).unsqueeze(0).expand(b, -1),
             },
         }
-        order = (
-            [self._datacube_format]
-            if self._datacube_format is not None
-            else ["official", "batched"]
-        )
+        resolved = self._resolved_format[0]
+        order = [resolved] if resolved is not None else ["official", "batched"]
 
         last_err: Optional[Exception] = None
         for name in order:
@@ -264,15 +271,15 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
                 "pixels": win_img,
                 "time": time_vec,
                 "latlon": latlon_vec,
-                "platform": "sentinel-2-l2a",
+                "platform": platform,
                 **formats[name],
             }
             try:
                 with torch.no_grad():
                     _ = self.clay.model.encoder(datacube)
-                if self._datacube_format is None:
-                    print(f"[Clay] Using '{name}' datacube format.")
-                    self._datacube_format = name
+                if self._resolved_format[0] is None:
+                    self._resolved_format[0] = name
+                    print(f"[Clay] Using '{name}' datacube format.", flush=True)
                 return
             except Exception as err:  # noqa: BLE001
                 last_err = err
@@ -310,6 +317,7 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
         gsd: Optional[float] = None,
         win_time: Optional[torch.Tensor] = None,
         latlon: Optional[torch.Tensor] = None,
+        platform: str = "sentinel-2-l2a",
     ) -> torch.Tensor:
         """Run frozen Clay encoder on a single window and return [B, L*D, H_g, W_g]."""
         dev_key = str(win_img.device)
@@ -327,7 +335,7 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
             latlon, self.use_latlon, batch_size, self._latlon_dim, device, dtype
         )
 
-        self._run_encoder(win_img, time_vec, latlon_vec, use_waves, use_gsd)
+        self._run_encoder(win_img, time_vec, latlon_vec, use_waves, use_gsd, platform=platform)
 
         spatial_maps: List[torch.Tensor] = []
         for layer_num in self.target_layers:

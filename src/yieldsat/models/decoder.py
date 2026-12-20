@@ -7,6 +7,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+def _best_num_groups(channels: int) -> int:
+    for g in (32, 16, 8, 4, 2, 1):
+        if channels % g == 0:
+            return g
+    return 1
+
+
 class PyramidPoolingModule(nn.Module):
     """Multi-scale spatial context aggregation at bin sizes (1, 2, 3, 6)."""
 
@@ -17,12 +24,14 @@ class PyramidPoolingModule(nn.Module):
         bins: Sequence[int] = (1, 2, 3, 6),
     ):
         super().__init__()
+        num_groups = _best_num_groups(reduction_dim)
         self.stages = nn.ModuleList(
             [
                 nn.Sequential(
                     nn.AdaptiveAvgPool2d(b),
                     nn.Conv2d(in_dim, reduction_dim, kernel_size=1, bias=False),
-                    nn.BatchNorm2d(reduction_dim),
+                    # GroupNorm instead of BatchNorm2d: safe even when B_local=1 at 1x1 pooling
+                    nn.GroupNorm(num_groups, reduction_dim),
                     nn.ReLU(inplace=True),
                 )
                 for b in bins

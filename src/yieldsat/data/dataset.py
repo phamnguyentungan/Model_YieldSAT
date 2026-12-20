@@ -298,15 +298,23 @@ class YieldSatDataset(Dataset):
                 if rec["scl_path"] is not None:
                     with rasterio.open(rec["scl_path"]) as scl_src:
                         scl_mask = scl_src.read(1)
-                        bands[:, ~np.isin(scl_mask, VALID_SCL_VALUES)] = np.nan
+                        if scl_mask.shape == bands.shape[1:]:
+                            bands[:, ~np.isin(scl_mask, VALID_SCL_VALUES)] = np.nan
 
+                bands = pad_or_crop_raster(
+                    bands, self.target_h, self.target_w, pad_value=np.nan
+                )
                 win_imgs.append(bands)
                 win_dates.append(rec["date"])
 
             if win_imgs:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", category=RuntimeWarning)
-                    win_median = np.nanmedian(np.stack(win_imgs, axis=0), axis=0)
+                stacked = np.stack(win_imgs, axis=0)
+                win_median = np.full(
+                    (10, self.target_h, self.target_w), np.nan, dtype=np.float32
+                )
+                valid_px = np.any(np.isfinite(stacked), axis=0)
+                if valid_px.any():
+                    win_median[valid_px] = np.nanmedian(stacked[:, valid_px], axis=0)
                 mid_date = win_dates[len(win_dates) // 2]
             else:
                 win_median = np.full(
@@ -314,9 +322,6 @@ class YieldSatDataset(Dataset):
                 )
                 mid_date = win_start + (win_end - win_start) / 2
 
-            win_median = pad_or_crop_raster(
-                win_median, self.target_h, self.target_w, pad_value=np.nan
-            )
             win_median = (win_median - CLAY_MEAN[:, None, None]) / (
                 CLAY_STD[:, None, None] + 1e-8
             )
@@ -335,11 +340,16 @@ class YieldSatDataset(Dataset):
         dem_paths = [field_dir / "dem" / f"{prefix}-{field_id}.tif" for prefix in DEM_PREFIXES]
         soil_paths = sorted((field_dir / "soil").glob("*.tif"))
 
-        adm_list = [read_band_nan(p) for p in dem_paths + soil_paths]
-        adm_combined = np.stack(adm_list, axis=0)
-        adm_raw = pad_or_crop_raster(
-            adm_combined, self.target_h, self.target_w, pad_value=np.nan
-        ).astype(np.float32)
+        adm_list = [
+            pad_or_crop_raster(
+                read_band_nan(p)[None, :, :],
+                self.target_h,
+                self.target_w,
+                pad_value=np.nan,
+            )[0]
+            for p in dem_paths + soil_paths
+        ]
+        adm_raw = np.stack(adm_list, axis=0).astype(np.float32)
 
         yield_file = field_dir / "yield_masks" / YIELD_FILENAME
         yield_raw = read_band_nan(yield_file)[None, :, :]

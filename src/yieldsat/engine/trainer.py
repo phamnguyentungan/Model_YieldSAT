@@ -135,7 +135,7 @@ def _compute_regression_metrics(
     preds: np.ndarray, targets: np.ndarray
 ) -> Tuple[float, float]:
     if preds.size == 0:
-        return float("nan"), 0.0
+        return 0.0, float("nan")
     rmse = math.sqrt(float(np.mean((preds - targets) ** 2)))
     r2 = float(r2_score(targets, preds)) if np.unique(targets).size > 1 else 0.0
     return r2, rmse

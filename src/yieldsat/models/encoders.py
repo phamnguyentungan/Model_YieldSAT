@@ -248,6 +248,7 @@ class ClayS1BranchEncoder(nn.Module):
                 gsd=self.gsd,
                 win_time=w_time,
                 latlon=latlon,
+                platform="sentinel-1-rtc",
             )
             maps.append(self.proj(raw))
         return torch.stack(maps, dim=0).mean(dim=0)
