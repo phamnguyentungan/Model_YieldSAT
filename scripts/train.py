@@ -112,6 +112,11 @@ def parse_args() -> argparse.Namespace:
         help="1-based fold indices to run (e.g. --folds 1 2 3).",
     )
     parser.add_argument("--all-folds", action="store_true", help="Run all CV folds.")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Skip folds that already have metrics.csv & best_model.pth and merge their results.",
+    )
     return parser.parse_args()
 
 
@@ -322,6 +327,22 @@ def main() -> None:
 
         fold_dir = output_dir / fold_name
         fold_dir.mkdir(parents=True, exist_ok=True)
+
+        metrics_csv = fold_dir / "metrics.csv"
+        ckpt_pth = fold_dir / "best_model.pth"
+        if args.resume and metrics_csv.exists() and ckpt_pth.exists():
+            try:
+                prev_rows = pd.read_csv(metrics_csv).to_dict(orient="records")
+                if prev_rows:
+                    all_cv_rows.extend(prev_rows)
+                    print(
+                        f"\n[Resume] Skipping completed {fold_name} "
+                        f"(loaded {len(prev_rows)} row(s) from {metrics_csv})",
+                        flush=True,
+                    )
+                    continue
+            except Exception as exc:
+                print(f"[Resume] Could not read {metrics_csv} ({exc}); re-running {fold_name}.")
 
         print(f"\n---> [{fold_name} ({fold_idx}/{len(splits)})] Train={len(train_idx)} | Val={len(val_idx)}")
         stats = fit_normalization_stats(full_dataset, train_idx)
