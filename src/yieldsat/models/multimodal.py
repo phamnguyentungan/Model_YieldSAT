@@ -229,20 +229,25 @@ class MultimodalYieldModel(nn.Module):
         return groups
 
     def get_trainable_state_dict(self) -> Dict[str, torch.Tensor]:
-        """Return only trainable parameters & buffers (excludes ~5 GB frozen Clay weights)."""
-        frozen_prefix = "clay_backbone.clay."
+        """Return only trainable parameters & non-Clay buffers (~55 MB instead of ~1.2 GB)."""
+        frozen_prefixes = ("clay_backbone.clay.", "clay_backbone.blocks.")
+        frozen_param_names = {
+            name for name, param in self.named_parameters() if not param.requires_grad
+        }
         return {
             k: v.detach().cpu()
             for k, v in self.state_dict().items()
-            if not k.startswith(frozen_prefix)
+            if (not k.startswith(frozen_prefixes)) and (k not in frozen_param_names)
         }
 
     def load_trainable_state_dict(
         self, state_dict: Dict[str, torch.Tensor], strict: bool = False
     ) -> Tuple[Sequence[str], Sequence[str]]:
         """Load trainable weights safely (supports adding new S1/UAV branches with strict=False)."""
-        incompatible = self.load_state_dict(state_dict, strict=strict)
-        missing = [k for k in incompatible.missing_keys if not k.startswith("clay_backbone.clay.")]
+        frozen_prefixes = ("clay_backbone.clay.", "clay_backbone.blocks.")
+        clean_sd = {k: v for k, v in state_dict.items() if not k.startswith(frozen_prefixes)}
+        incompatible = self.load_state_dict(clean_sd, strict=strict)
+        missing = [k for k in incompatible.missing_keys if not k.startswith(frozen_prefixes)]
         return missing, incompatible.unexpected_keys
 
     def get_gate_values(self) -> Dict[str, float]:

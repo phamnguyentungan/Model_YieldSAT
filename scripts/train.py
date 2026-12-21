@@ -92,9 +92,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--split",
         type=str,
-        choices=["kfold", "loro", "loyo"],
+        choices=["kfold", "kfold_random", "loro", "loyo"],
         default=None,
-        help="CV split protocol: 'kfold' (10-fold CV), 'loro' (by farm), or 'loyo' (by year).",
+        help="CV split protocol: 'kfold' (region/farm-stratified 10-fold, paper default), 'kfold_random', 'loro' (by farm), or 'loyo' (by year).",
     )
     parser.add_argument("--n-splits", type=int, default=None, help="Override number of folds.")
     parser.add_argument("--num-windows", type=int, default=None, help="Override S2 phenology windows (e.g. 6).")
@@ -166,8 +166,29 @@ def build_cv_splits(
     splits: List[Tuple[str, np.ndarray, np.ndarray]] = []
 
     if split_protocol == "kfold":
+        # Paper-aligned 10-fold CV: grouped by field (1 sample = 1 field) and
+        # stratified by (crop, farm_id, year) via seeded round-robin assignment so
+        # every region/farm and year is evenly distributed across all k folds.
         k = min(n_splits, n_samples)
-        # Stratify by crop if multiple crops exist and each has >= k samples
+        rng = np.random.RandomState(seed)
+        perm = rng.permutation(n_samples)
+        # Stable sort by (crop, farm_id, year) after random tie-breaking
+        sort_keys = [
+            (str(dataset.crops[i]), str(dataset.farm_ids[i]), int(dataset.years[i]), pos)
+            for pos, i in enumerate(perm)
+        ]
+        ordered = [perm[item[3]] for item in sorted(sort_keys)]
+        fold_bins: List[List[int]] = [[] for _ in range(k)]
+        for rank, sample_idx in enumerate(ordered):
+            fold_bins[rank % k].append(int(sample_idx))
+        all_idx = np.arange(n_samples)
+        for idx, val_list in enumerate(fold_bins, start=1):
+            va = np.array(sorted(val_list), dtype=np.int64)
+            tr = np.setdiff1d(all_idx, va, assume_unique=True)
+            splits.append((f"fold_{idx:02d}", tr, va))
+
+    elif split_protocol == "kfold_random":
+        k = min(n_splits, n_samples)
         unique_crops, crop_counts = np.unique(dataset.crops, return_counts=True)
         if len(unique_crops) > 1 and int(crop_counts.min()) >= k:
             splitter = StratifiedKFold(n_splits=k, shuffle=True, random_state=seed)

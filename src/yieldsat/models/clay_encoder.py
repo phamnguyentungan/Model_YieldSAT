@@ -78,7 +78,9 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
             param.requires_grad = False
         self.clay.eval()
 
-        self.blocks = self._find_encoder_blocks()
+        # Keep `blocks` local so PyTorch does NOT register a duplicate submodule copy
+        # of the 24 frozen ViT blocks (~1.2 GB) under `clay_backbone.blocks.*` in state_dict.
+        blocks = self._find_encoder_blocks()
         self._time_dim = self._infer_meta_dim("time_embed", default=4)
         self._latlon_dim = self._infer_meta_dim("latlon_embed", default=4)
         # Keyed by (device_str, layer_num) -> safe under nn.DataParallel multi-GPU threads
@@ -92,17 +94,17 @@ class OfficialClayS2MultiLayerAggregator(nn.Module):
             None,
         )
         for layer_num, block_idx in zip(self.target_layers, self.target_indices):
-            if block_idx >= len(self.blocks):
+            if block_idx >= len(blocks):
                 raise ValueError(
                     f"Target layer {layer_num} (index {block_idx}) exceeds "
-                    f"available encoder blocks ({len(self.blocks)})."
+                    f"available encoder blocks ({len(blocks)})."
                 )
-            block = self.blocks[block_idx]
+            block = blocks[block_idx]
             if isinstance(block, nn.ModuleList):
                 # Clay v1.5 (vit-pytorch): each entry in `transformer.layers` is
                 # `nn.ModuleList([attn, ff])`, iterated directly without calling `block(x)`.
-                if block_idx + 1 < len(self.blocks):
-                    next_attn = self.blocks[block_idx + 1][0]
+                if block_idx + 1 < len(blocks):
+                    next_attn = blocks[block_idx + 1][0]
                     next_attn.register_forward_pre_hook(self._get_pre_hook_fn(layer_num))
                 elif transformer_mod is not None:
                     transformer_mod.register_forward_hook(self._get_hook_fn(layer_num))
