@@ -620,6 +620,11 @@ class NormalizedSubset(Dataset):
         weather_norm = (raw["weather_stats"] - self.stats.weather_mean) / (
             self.stats.weather_std + 1e-8
         )
+        weather_norm = np.clip(
+            np.nan_to_num(weather_norm, nan=0.0, posinf=0.0, neginf=0.0),
+            -10.0,
+            10.0,
+        )
         weather_vec = np.concatenate([raw["weather_meta"], weather_norm], axis=0).astype(
             np.float32
         )
@@ -627,7 +632,11 @@ class NormalizedSubset(Dataset):
         adm_norm = (raw["adm_raw"] - self.stats.adm_mean[:, None, None]) / (
             self.stats.adm_std[:, None, None] + 1e-8
         )
-        adm_norm = np.nan_to_num(adm_norm, nan=0.0).astype(np.float32)
+        adm_norm = np.clip(
+            np.nan_to_num(adm_norm, nan=0.0, posinf=0.0, neginf=0.0),
+            -10.0,
+            10.0,
+        ).astype(np.float32)
 
         s2_windows = raw["s2_windows"]
         target_yield = raw["target_yield"]
