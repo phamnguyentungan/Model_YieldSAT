@@ -165,12 +165,21 @@ def _safe_fold_slug(name: str) -> str:
 
 def _compute_r2_rmse(preds: np.ndarray, targets: np.ndarray) -> Tuple[float, float]:
     if preds.size == 0:
-        return 0.0, float("nan")
+        return float("nan"), float("nan")
     mse = float(np.mean((preds - targets) ** 2))
     rmse = float(np.sqrt(mse))
     ss_tot = float(np.sum((targets - float(np.mean(targets))) ** 2))
-    r2 = float(1.0 - float(np.sum((preds - targets) ** 2)) / ss_tot) if ss_tot > 1e-12 else 0.0
+    r2 = (
+        float(1.0 - float(np.sum((preds - targets) ** 2)) / ss_tot)
+        if ss_tot > 1e-12
+        else float("nan")
+    )
     return r2, rmse
+
+
+def _json_float(val: Any) -> Any:
+    f = float(val)
+    return f if math.isfinite(f) else None
 
 
 def build_cv_splits(
@@ -559,15 +568,15 @@ def main() -> None:
             summary[str(grp)] = {
                 "n_folds": int(len(sub)),
                 "n_fields_total": int(sub["n_fields"].sum()),
-                "pixel_R2_mean": float(sub["pixel_R2"].mean()),
-                "pixel_R2_std": float(sub["pixel_R2"].std(ddof=0)),
-                "pixel_RMSE_mean": float(sub["pixel_RMSE"].mean()),
-                "pixel_RMSE_std": float(sub["pixel_RMSE"].std(ddof=0)),
-                "pixel_RMSE_weighted": px_rmse_weighted,
-                "field_R2_mean": float(sub["field_R2"].mean()),
-                "field_R2_std": float(sub["field_R2"].std(ddof=0)),
-                "field_RMSE_mean": float(sub["field_RMSE"].mean()),
-                "field_RMSE_std": float(sub["field_RMSE"].std(ddof=0)),
+                "pixel_R2_mean": _json_float(sub["pixel_R2"].mean()),
+                "pixel_R2_std": _json_float(sub["pixel_R2"].std(ddof=0)),
+                "pixel_RMSE_mean": _json_float(sub["pixel_RMSE"].mean()),
+                "pixel_RMSE_std": _json_float(sub["pixel_RMSE"].std(ddof=0)),
+                "pixel_RMSE_weighted": _json_float(px_rmse_weighted),
+                "field_R2_mean": _json_float(sub["field_R2"].mean()),
+                "field_R2_std": _json_float(sub["field_R2"].std(ddof=0)),
+                "field_RMSE_mean": _json_float(sub["field_RMSE"].mean()),
+                "field_RMSE_std": _json_float(sub["field_RMSE"].std(ddof=0)),
             }
 
     if all_oof_field_rows:
@@ -578,8 +587,8 @@ def main() -> None:
         oof_r2, oof_rmse = _compute_r2_rmse(oof_p, oof_t)
         summary["OOF_POOLED"] = {
             "n_fields": int(len(oof_df)),
-            "field_R2": oof_r2,
-            "field_RMSE": oof_rmse,
+            "field_R2": _json_float(oof_r2),
+            "field_RMSE": _json_float(oof_rmse),
         }
 
     with open(output_dir / "cv_summary.json", "w", encoding="utf-8") as f:

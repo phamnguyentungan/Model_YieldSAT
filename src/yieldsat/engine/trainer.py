@@ -135,9 +135,9 @@ def _compute_regression_metrics(
     preds: np.ndarray, targets: np.ndarray
 ) -> Tuple[float, float]:
     if preds.size == 0:
-        return 0.0, float("nan")
+        return float("nan"), float("nan")
     rmse = math.sqrt(float(np.mean((preds - targets) ** 2)))
-    r2 = float(r2_score(targets, preds)) if np.unique(targets).size > 1 else 0.0
+    r2 = float(r2_score(targets, preds)) if np.unique(targets).size > 1 else float("nan")
     return r2, rmse
 
 
@@ -234,7 +234,7 @@ def evaluate(
         pixel_r2, pixel_rmse = _compute_regression_metrics(all_p_arr, all_t_arr)
     else:
         all_p_arr = np.array([], dtype=np.float32)
-        pixel_r2, pixel_rmse = 0.0, float("nan")
+        pixel_r2, pixel_rmse = float("nan"), float("nan")
 
     f_preds = np.array([r["pred_mean"] for r in field_rows], dtype=np.float32)
     f_targets = np.array([r["gt_mean"] for r in field_rows], dtype=np.float32)
