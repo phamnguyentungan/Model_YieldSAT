@@ -49,6 +49,30 @@ def extract_farm_id(field_id: str, metadata: Optional[Dict] = None) -> str:
     return f"{country}_{farm_tok}" if country else farm_tok
 
 
+def extract_region_id(field_id: str, metadata: Optional[Dict] = None) -> str:
+    """
+    Extract normalized administrative region (province/state) identifier for LORO CV.
+    Normalizes inconsistent spaces/underscores in YieldSAT metadata
+    (e.g., 'Buenos Aires' and 'Buenos_Aires' -> 'Argentina_Buenos_Aires').
+    """
+    country = ""
+    raw_region = ""
+    if metadata is not None:
+        adm = metadata.get("adm_units") or {}
+        country = str(adm.get("country", "")).strip()
+        for key in ("adm_unit0", "adm_1", "adm_unit1", "adm_2"):
+            val = adm.get(key)
+            if val is not None and str(val).strip():
+                raw_region = str(val).strip()
+                break
+
+    if not raw_region:
+        return extract_farm_id(field_id, metadata)
+
+    norm_region = re.sub(r"[\s_]+", "_", raw_region).strip("_")
+    return f"{country}_{norm_region}" if country else norm_region
+
+
 @dataclass
 class NormalizationStats:
     """Per-fold channel statistics fitted strictly on training folds."""
@@ -155,6 +179,7 @@ class YieldSatDataset(Dataset):
                     "path": field_dir,
                     "field_id": fid,
                     "farm_id": extract_farm_id(fid, meta),
+                    "region_id": extract_region_id(fid, meta),
                     "country": country,
                     "crop": crop,
                     "year": year,
@@ -165,6 +190,7 @@ class YieldSatDataset(Dataset):
         self.field_paths: List[Path] = [r["path"] for r in records]
         self.field_ids: np.ndarray = np.array([r["field_id"] for r in records])
         self.farm_ids: np.ndarray = np.array([r["farm_id"] for r in records])
+        self.region_ids: np.ndarray = np.array([r["region_id"] for r in records])
         self.countries: np.ndarray = np.array([r["country"] for r in records])
         self.crops: np.ndarray = np.array([r["crop"] for r in records])
         self.years: np.ndarray = np.array([r["year"] for r in records], dtype=np.int64)
@@ -175,6 +201,7 @@ class YieldSatDataset(Dataset):
         }
         print(
             f"[Dataset] Loaded {len(self.field_paths)} fields | "
+            f"Regions={len(set(self.region_ids.tolist()))} | "
             f"Farms={len(set(self.farm_ids.tolist()))} | "
             f"Years={sorted(set(self.years.tolist()))} | Crops={crop_counts}"
         )

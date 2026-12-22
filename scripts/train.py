@@ -23,8 +23,10 @@ import gc
 import json
 import math
 from pathlib import Path
+import re
 import sys
 import time
+import unicodedata
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
@@ -92,9 +94,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--split",
         type=str,
-        choices=["kfold", "kfold_random", "loro", "loyo"],
+        choices=["kfold", "kfold_random", "loro", "lofo", "loyo"],
         default=None,
-        help="CV split protocol: 'kfold' (region/farm-stratified 10-fold, paper default), 'kfold_random', 'loro' (by farm), or 'loyo' (by year).",
+        help="CV split protocol: 'kfold' (paper stratified 10-fold), 'kfold_random', 'loro' (Leave-One-Region-Out by normalized province/state), 'lofo' (Leave-One-Farm-Out), or 'loyo' (Leave-One-Year-Out).",
     )
     parser.add_argument("--n-splits", type=int, default=None, help="Override number of folds.")
     parser.add_argument("--num-windows", type=int, default=None, help="Override S2 phenology windows (e.g. 6).")
@@ -154,6 +156,23 @@ def build_model(cfg: Dict[str, Any], ckpt_path: str) -> MultimodalYieldModel:
     )
 
 
+def _safe_fold_slug(name: str) -> str:
+    """Convert region/farm name (possibly accented) into a clean ASCII folder name."""
+    norm = unicodedata.normalize("NFKD", str(name)).encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", norm).strip("_")
+    return slug or "unknown"
+
+
+def _compute_r2_rmse(preds: np.ndarray, targets: np.ndarray) -> Tuple[float, float]:
+    if preds.size == 0:
+        return 0.0, float("nan")
+    mse = float(np.mean((preds - targets) ** 2))
+    rmse = float(np.sqrt(mse))
+    ss_tot = float(np.sum((targets - float(np.mean(targets))) ** 2))
+    r2 = float(1.0 - float(np.sum((preds - targets) ** 2)) / ss_tot) if ss_tot > 1e-12 else 0.0
+    return r2, rmse
+
+
 def build_cv_splits(
     dataset: YieldSatDataset,
     split_protocol: str,
@@ -162,8 +181,9 @@ def build_cv_splits(
 ) -> List[Tuple[str, np.ndarray, np.ndarray]]:
     """
     Create CV splits matching the YieldSAT paper protocols:
-      - 'kfold': Standard K-fold CV (stratified by crop/farm where feasible).
-      - 'loro':  Leave-One-Region-Out grouped by farm_id.
+      - 'kfold': Standard K-fold CV (grouped by field, stratified by crop/farm/year).
+      - 'loro':  Leave-One-Region-Out grouped by normalized province/state (region_id).
+      - 'lofo':  Leave-One-Farm-Out grouped by farm_id.
       - 'loyo':  Leave-One-Year-Out grouped by harvest year.
     """
     n_samples = len(dataset)
@@ -205,13 +225,26 @@ def build_cv_splits(
             splits.append((f"fold_{idx:02d}", tr, va))
 
     elif split_protocol == "loro":
-        unique_farms = np.unique(dataset.farm_ids)
-        k = min(n_splits, len(unique_farms))
-        if k < 2:
-            raise RuntimeError(f"Need at least 2 unique farms for LORO, found {len(unique_farms)}.")
-        gkf = GroupKFold(n_splits=k)
-        for idx, (tr, va) in enumerate(gkf.split(dummy_x, groups=dataset.farm_ids), start=1):
-            splits.append((f"loro_fold_{idx:02d}", tr, va))
+        unique_regions = sorted(set(dataset.region_ids.tolist()))
+        if len(unique_regions) < 2:
+            raise RuntimeError(
+                f"Need at least 2 unique regions for LORO, found {unique_regions}."
+            )
+        logo = LeaveOneGroupOut()
+        for tr, va in logo.split(dummy_x, groups=dataset.region_ids):
+            held_region = _safe_fold_slug(str(dataset.region_ids[va[0]]))
+            splits.append((f"loro_{held_region}", tr, va))
+
+    elif split_protocol == "lofo":
+        unique_farms = sorted(set(dataset.farm_ids.tolist()))
+        if len(unique_farms) < 2:
+            raise RuntimeError(
+                f"Need at least 2 unique farms for LOFO, found {len(unique_farms)}."
+            )
+        logo = LeaveOneGroupOut()
+        for tr, va in logo.split(dummy_x, groups=dataset.farm_ids):
+            held_farm = _safe_fold_slug(str(dataset.farm_ids[va[0]]))
+            splits.append((f"lofo_{held_farm}", tr, va))
 
     elif split_protocol == "loyo":
         unique_years = sorted(set(dataset.years.tolist()))
@@ -320,6 +353,7 @@ def main() -> None:
     use_aug = bool(cfg["data"].get("augment", True))
 
     all_cv_rows: List[Dict[str, Any]] = []
+    all_oof_field_rows: List[Dict[str, Any]] = []
 
     for fold_idx, (fold_name, train_idx, val_idx) in enumerate(splits, start=1):
         if folds_to_run is not None and fold_idx not in folds_to_run:
@@ -329,12 +363,19 @@ def main() -> None:
         fold_dir.mkdir(parents=True, exist_ok=True)
 
         metrics_csv = fold_dir / "metrics.csv"
+        field_pred_csv = fold_dir / "field_predictions.csv"
         ckpt_pth = fold_dir / "best_model.pth"
         if args.resume and metrics_csv.exists() and ckpt_pth.exists():
             try:
                 prev_rows = pd.read_csv(metrics_csv).to_dict(orient="records")
                 if prev_rows:
                     all_cv_rows.extend(prev_rows)
+                    if field_pred_csv.exists():
+                        prev_fields = pd.read_csv(field_pred_csv).to_dict(orient="records")
+                        for r in prev_fields:
+                            r.setdefault("fold", fold_idx)
+                            r.setdefault("fold_name", fold_name)
+                        all_oof_field_rows.extend(prev_fields)
                     print(
                         f"\n[Resume] Skipping completed {fold_name} "
                         f"(loaded {len(prev_rows)} row(s) from {metrics_csv})",
@@ -474,6 +515,8 @@ def main() -> None:
         # Save fold artifacts
         pd.DataFrame(history_rows).to_csv(fold_dir / "training_history.csv", index=False)
         pd.DataFrame(best_field_rows).to_csv(fold_dir / "field_predictions.csv", index=False)
+        for r in best_field_rows:
+            all_oof_field_rows.append({"fold": fold_idx, "fold_name": fold_name, **r})
 
         fold_metric_rows = [{"fold": fold_idx, "fold_name": fold_name, **r} for r in best_group_rows]
         pd.DataFrame(fold_metric_rows).to_csv(fold_dir / "metrics.csv", index=False)
@@ -505,17 +548,39 @@ def main() -> None:
     summary: Dict[str, Any] = {}
     if not cv_df.empty:
         for grp, sub in cv_df.groupby("group"):
+            px_w = sub["n_pixels"].to_numpy(dtype=np.float64)
+            px_rmse = sub["pixel_RMSE"].to_numpy(dtype=np.float64)
+            valid_w = np.isfinite(px_rmse) & (px_w > 0)
+            px_rmse_weighted = (
+                float(np.sqrt(np.sum(px_w[valid_w] * (px_rmse[valid_w] ** 2)) / np.sum(px_w[valid_w])))
+                if valid_w.any()
+                else float("nan")
+            )
             summary[str(grp)] = {
                 "n_folds": int(len(sub)),
+                "n_fields_total": int(sub["n_fields"].sum()),
                 "pixel_R2_mean": float(sub["pixel_R2"].mean()),
                 "pixel_R2_std": float(sub["pixel_R2"].std(ddof=0)),
                 "pixel_RMSE_mean": float(sub["pixel_RMSE"].mean()),
                 "pixel_RMSE_std": float(sub["pixel_RMSE"].std(ddof=0)),
+                "pixel_RMSE_weighted": px_rmse_weighted,
                 "field_R2_mean": float(sub["field_R2"].mean()),
                 "field_R2_std": float(sub["field_R2"].std(ddof=0)),
                 "field_RMSE_mean": float(sub["field_RMSE"].mean()),
                 "field_RMSE_std": float(sub["field_RMSE"].std(ddof=0)),
             }
+
+    if all_oof_field_rows:
+        oof_df = pd.DataFrame(all_oof_field_rows)
+        oof_df.to_csv(output_dir / "oof_field_predictions.csv", index=False)
+        oof_p = oof_df["pred_mean"].to_numpy(dtype=np.float64)
+        oof_t = oof_df["gt_mean"].to_numpy(dtype=np.float64)
+        oof_r2, oof_rmse = _compute_r2_rmse(oof_p, oof_t)
+        summary["OOF_POOLED"] = {
+            "n_fields": int(len(oof_df)),
+            "field_R2": oof_r2,
+            "field_RMSE": oof_rmse,
+        }
 
     with open(output_dir / "cv_summary.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
