@@ -89,6 +89,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ckpt-path", type=str, default=None, help="Override Clay checkpoint path.")
     parser.add_argument("--cache-dir", type=str, default=None, help="Override cache dir.")
     parser.add_argument("--output-dir", type=str, default=None, help="Override output dir.")
+    parser.add_argument("--source-country", type=str, nargs="+", default=None)
+    parser.add_argument("--source-crop", type=str, nargs="+", default=None)
     parser.add_argument("--target-country", type=str, nargs="+", default=None)
     parser.add_argument("--target-crop", type=str, nargs="+", default=None)
     parser.add_argument("--target-ratio", type=float, default=None, help="Labeled target fraction for few_shot.")
@@ -154,6 +156,10 @@ def main() -> None:
         cfg["paths"]["cache_dir"] = args.cache_dir
     if args.output_dir is not None:
         cfg["paths"]["output_dir"] = args.output_dir
+    if args.source_country is not None:
+        da_cfg["source_countries"] = args.source_country
+    if args.source_crop is not None:
+        da_cfg["source_crops"] = args.source_crop
     if args.target_country is not None:
         da_cfg["target_countries"] = args.target_country
     if args.target_crop is not None:
