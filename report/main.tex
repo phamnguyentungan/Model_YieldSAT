@@ -127,7 +127,7 @@
 % ============================================================
 % TÓM TẮT & TỪ KHÓA (IEEE ABSTRACT & INDEX TERMS)
 % ============================================================
-\noindent\textbf{\textit{Tóm tắt}---}Dự báo năng suất cây trồng ở cấp độ điểm ảnh (10\,m/pixel) đóng vai trò cốt lõi trong nông nghiệp chính xác, nhưng các mô hình học sâu huấn luyện từ đầu thường suy giảm nghiêm trọng khi gặp dịch chuyển không gian (vùng đất mới), dịch chuyển thời gian (năm thời tiết cực đoan) hoặc chuyển giao xuyên quốc gia. Kế thừa nền tảng từ Đồ án 2 và giải quyết trực tiếp hướng nghiên cứu mở (\textit{Future Work}) của bài báo chuẩn YieldSAT~\cite{yieldsat2026}, báo cáo này đề xuất kiến trúc nâng cấp YieldSAT-Clay v3 kết hợp mô hình nền tảng quan sát Trái Đất \textbf{Clay v1.5} (đóng băng) với hệ thống nhánh bổ trợ \textbf{Plug-and-Play Zero-Init Multimodal} gồm: địa hình--thổ nhưỡng (ADM) đa tỷ lệ 10\,m/20\,m/40\,m/80\,m hội tụ bằng SE-CBAM Attention, thời tiết 3 giai đoạn vụ mùa (30 chiều) hội tụ bằng FiLM, nhánh chi tiết quang học 10\,m tích hợp chỉ số thực vật NDVI/NDRE/NDWI, và hàm mất mát kép cấp độ điểm ảnh--thửa ruộng. Thực nghiệm trên \textbf{5 tập dữ liệu chiến lược} (1.511 thửa ruộng tại Argentina, Đức và Uruguay) cho thấy ba kết quả nổi bật: (1) So với mô hình cũ ở Đồ án 2, kiến trúc mới tăng Field $R^2$ từ \textbf{+5,7\% đến +18,0\%} (giảm 10,0\%--21,9\% Field RMSE) và chiến thắng tuyệt đối \textbf{20/20 chỉ số} trong nghiên cứu Ablation (Full so với Clay-Only); (2) Dưới dịch chuyển phân phối theo đúng giao thức bài báo gốc (LOYO và LORO cấp nông trại, đối chiếu trực tiếp Bảng 15--18 trên cùng hệ quy chiếu gộp toàn tập), trong khi AFF và MMGF sập nặng (ví dụ AFF tụt xuống Field $R^2 = -1{,}85$, RMSE $= 3{,}21$\,t/ha trên DEU-W LORO), mô hình đề xuất đứng \textbf{\#2/11 về Field-level} trên cả DEU-W LOYO ($R^2 = +0{,}251$, RMSE $= 1{,}643$) lẫn ARG-C LOYO ($R^2 = +0{,}572$, RMSE $= 1{,}836$, đứng \textbf{\#1/7} trong toàn bộ nhóm đa phương thức S2+ADM), đứng \textbf{\#3/11} trên DEU-W LORO ($R^2 = +0{,}067$, RMSE $= 1{,}834$, thắng 8/10 mô hình bài báo), và đạt hạng \textbf{\#1/11 về Pixel RMSE} trên cả ba kịch bản đối chiếu 1-1; bên cạnh đó, mô hình tiếp tục duy trì ưu thế đa phương thức ở kịch bản mở rộng LORO cấp tỉnh/bang hành chính; (3) Trong bài toán chuyển giao miền xuyên quốc gia, mô hình đạt Field $R^2 = +0{,}364$ ngay ở Zero-Shot và $+0{,}579$ chỉ với 5\% nhãn (29 ruộng) trên cặp ARG-S $\rightarrow$ URY-S, đồng thời cắt giảm \textbf{55,1\% sai số Field RMSE} ($4{,}225 \rightarrow 1{,}898$\,t/ha) với 20\% nhãn trên cặp khác châu lục ARG-W $\rightarrow$ DEU-W.
+\noindent\textbf{\textit{Tóm tắt}---}Dự báo năng suất cây trồng ở cấp độ điểm ảnh (10\,m/pixel) đóng vai trò cốt lõi trong nông nghiệp chính xác, nhưng các mô hình học sâu huấn luyện từ đầu thường suy giảm nghiêm trọng khi gặp dịch chuyển không gian (vùng đất mới), dịch chuyển thời gian (năm thời tiết cực đoan) hoặc chuyển giao xuyên quốc gia. Kế thừa nền tảng từ phiên bản mô hình trước đó và giải quyết trực tiếp hướng nghiên cứu mở (\textit{Future Work}) của bài báo chuẩn YieldSAT~\cite{yieldsat2026}, báo cáo này đề xuất kiến trúc nâng cấp YieldSAT-Clay v3 kết hợp mô hình nền tảng quan sát Trái Đất \textbf{Clay v1.5} (đóng băng) với hệ thống nhánh bổ trợ \textbf{Plug-and-Play Zero-Init Multimodal} gồm: địa hình--thổ nhưỡng (ADM) đa tỷ lệ 10\,m/20\,m/40\,m/80\,m hội tụ bằng SE-CBAM Attention, thời tiết 3 giai đoạn vụ mùa (30 chiều) hội tụ bằng FiLM, nhánh chi tiết quang học 10\,m tích hợp chỉ số thực vật NDVI/NDRE/NDWI, và hàm mất mát kép cấp độ điểm ảnh--thửa ruộng. Thực nghiệm trên \textbf{5 tập dữ liệu chiến lược} (1.511 thửa ruộng tại Argentina, Đức và Uruguay) cho thấy ba kết quả nổi bật: (1) So với mô hình cũ, kiến trúc mới tăng Field $R^2$ từ \textbf{+5,7\% đến +18,0\%} (giảm 10,0\%--21,9\% Field RMSE) và chiến thắng tuyệt đối \textbf{20/20 chỉ số} trong nghiên cứu Ablation (Full so với Clay-Only); (2) Dưới dịch chuyển phân phối theo đúng giao thức bài báo gốc (LOYO và LORO cấp nông trại, đối chiếu trực tiếp Bảng 15--18 trên cùng hệ quy chiếu gộp toàn tập), trong khi AFF và MMGF sập nặng (ví dụ AFF tụt xuống Field $R^2 = -1{,}85$, RMSE $= 3{,}21$\,t/ha trên DEU-W LORO), mô hình đề xuất đứng \textbf{\#2/11 về Field-level} trên cả DEU-W LOYO ($R^2 = +0{,}251$, RMSE $= 1{,}643$) lẫn ARG-C LOYO ($R^2 = +0{,}572$, RMSE $= 1{,}836$, đứng \textbf{\#1/7} trong toàn bộ nhóm đa phương thức S2+ADM), đứng \textbf{\#3/11} trên DEU-W LORO ($R^2 = +0{,}067$, RMSE $= 1{,}834$, thắng 8/10 mô hình bài báo), và đạt hạng \textbf{\#1/11 về Pixel RMSE} trên cả ba kịch bản đối chiếu 1-1; bên cạnh đó, mô hình tiếp tục duy trì ưu thế đa phương thức ở kịch bản mở rộng LORO cấp tỉnh/bang hành chính; (3) Trong bài toán chuyển giao miền xuyên quốc gia, mô hình đạt Field $R^2 = +0{,}364$ ngay ở Zero-Shot và $+0{,}579$ chỉ với 5\% nhãn (29 ruộng) trên cặp ARG-S $\rightarrow$ URY-S, đồng thời cắt giảm \textbf{55,1\% sai số Field RMSE} ($4{,}225 \rightarrow 1{,}898$\,t/ha) với 20\% nhãn trên cặp khác châu lục ARG-W $\rightarrow$ DEU-W.
 
 \vspace{0.2cm}
 \noindent\textbf{\textit{Từ khóa}---}Dự báo năng suất cây trồng, viễn thám đa phương thức, Clay v1.5 Foundation Model, Zero-Init Attention/FiLM Fusion, dịch chuyển phân phối (LOYO/LORO), thích ứng miền xuyên quốc gia (Domain Adaptation), YieldSAT.
@@ -142,29 +142,29 @@
 
 Dự báo năng suất cây trồng ở độ phân giải cao (10\,m/pixel) cho phép phát hiện sớm biến động sinh trưởng nội đồng, hỗ trợ tối ưu hóa phân bón, tưới tiêu và ước lượng sản lượng nông nghiệp. Bộ dữ liệu chuẩn toàn cầu YieldSAT~\cite{yieldsat2026} cung cấp đồng bộ chuỗi ảnh vệ tinh Sentinel-2, địa hình (DEM), thổ nhưỡng (SoilGrids 2.0), khí hậu (ERA5) và bản đồ năng suất thực đo từ máy gặt đập liên hợp trên 4 quốc gia (Argentina, Brazil, Đức, Uruguay).
 
-Trong Đồ án 2 (giai đoạn trước), chúng tôi đã bước đầu xây dựng mô hình cơ sở kết hợp mô hình nền tảng Clay v1.5 (đóng băng) với bộ giải mã UPerNet trên 3 tập dữ liệu tại Argentina (ARG-C, ARG-S, ARG-W). Tuy nhiên, phiên bản cũ còn bốn hạn chế rõ rệt: (i) độ chính xác còn thấp hơn đáng kể so với các kiến trúc đa phương thức chuyên biệt trong bài báo gốc (ví dụ ARG-C chỉ đạt Field $R^2 = 0{,}5764$, Pixel $R^2 = 0{,}4184$); (ii) cơ chế ghép nối cứng (\textit{concatenation}) tại lưới thô $28 \times 28$ làm mất thông tin ranh giới 10\,m và chưa khai thác tính bổ trợ đa tỷ lệ; (iii) chưa đánh giá trên các quốc gia khác cũng như chưa kiểm chứng độ bền dưới dịch chuyển thời gian (LOYO) và không gian (LORO); (iv) chưa giải quyết bài toán \textit{Thích ứng miền xuyên quốc gia (Cross-Country Domain Adaptation)} --- vốn được chính tác giả YieldSAT~\cite{yieldsat2026} (Mục 5.2, trang 7) ghi nhận là bị \textit{sập mô hình (model collapse)} nếu không có thích ứng miền và đặt làm hướng phát triển mở (\textit{Future Work}), cũng là mục tiêu tiếp theo đề ra trong Đồ án 2 hướng tới ứng dụng cho lúa Việt Nam.
+Ở phiên bản trước (mô hình cũ), chúng tôi đã bước đầu xây dựng mô hình cơ sở kết hợp mô hình nền tảng Clay v1.5 (đóng băng) với bộ giải mã UPerNet trên 3 tập dữ liệu tại Argentina (ARG-C, ARG-S, ARG-W). Tuy nhiên, phiên bản cũ còn bốn hạn chế rõ rệt: (i) độ chính xác còn thấp hơn đáng kể so với các kiến trúc đa phương thức chuyên biệt trong bài báo gốc (ví dụ ARG-C chỉ đạt Field $R^2 = 0{,}5764$, Pixel $R^2 = 0{,}4184$); (ii) cơ chế ghép nối cứng (\textit{concatenation}) tại lưới thô $28 \times 28$ làm mất thông tin ranh giới 10\,m và chưa khai thác tính bổ trợ đa tỷ lệ; (iii) chưa đánh giá trên các quốc gia khác cũng như chưa kiểm chứng độ bền dưới dịch chuyển thời gian (LOYO) và không gian (LORO); (iv) chưa giải quyết bài toán \textit{Thích ứng miền xuyên quốc gia (Cross-Country Domain Adaptation)} --- vốn được chính tác giả YieldSAT~\cite{yieldsat2026} (Mục 5.2, trang 7) ghi nhận là bị \textit{sập mô hình (model collapse)} nếu không có thích ứng miền và đặt làm hướng phát triển mở (\textit{Future Work}), cũng là mục tiêu tiếp theo hướng tới ứng dụng cho lúa Việt Nam.
 
-Nghiên cứu này đề xuất kiến trúc nâng cấp \textbf{YieldSAT-Clay v3} cùng quy trình thực nghiệm toàn diện trên 5 tập dữ liệu chiến lược (1.511 ruộng), đối chiếu trực tiếp với mô hình cũ ở Đồ án 2 và toàn bộ Bảng 13--18 của bài báo gốc YieldSAT.
+Nghiên cứu này đề xuất kiến trúc nâng cấp \textbf{YieldSAT-Clay v3} cùng quy trình thực nghiệm toàn diện trên 5 tập dữ liệu chiến lược (1.511 ruộng), đối chiếu trực tiếp với mô hình cũ và toàn bộ Bảng 13--18 của bài báo gốc YieldSAT.
 
 % ============================================================
 % II. PHƯƠNG PHÁP VÀ CẢI TIẾN KIẾN TRÚC
 % ============================================================
 \section{Phương pháp và Cải tiến Kiến trúc}
 
-\subsection{Đối chiếu Kiến trúc Cũ (Đồ án 2) và Kiến trúc Đề xuất (YieldSAT-Clay v3)}
+\subsection{Đối chiếu Mô hình Cũ và Kiến trúc Đề xuất (YieldSAT-Clay v3)}
 
-Bảng~\ref{tab:arch_compare} trình bày chi tiết 9 nâng cấp kỹ thuật then chốt giữa mô hình cũ (Đồ án 2) và phiên bản đề xuất v3. Toàn bộ backbone Clay v1.5 (ViT-Large, 24 tầng Transformer, trích xuất đa tầng tại các khối $\{6, 12, 18, 24\}$) tiếp tục được giữ đóng băng để bảo toàn biểu diễn toàn cầu và tối ưu chi phí huấn luyện (chỉ cập nhật 14,6 triệu tham số ở các nhánh phụ trợ và bộ giải mã).
+Bảng~\ref{tab:arch_compare} trình bày chi tiết 9 nâng cấp kỹ thuật then chốt giữa mô hình cũ và phiên bản đề xuất v3. Toàn bộ backbone Clay v1.5 (ViT-Large, 24 tầng Transformer, trích xuất đa tầng tại các khối $\{6, 12, 18, 24\}$) tiếp tục được giữ đóng băng để bảo toàn biểu diễn toàn cầu và tối ưu chi phí huấn luyện (chỉ cập nhật 14,6 triệu tham số ở các nhánh phụ trợ và bộ giải mã).
 
 \begin{table}[H]
 \centering
-\caption{Đối chiếu kiến trúc và quy trình huấn luyện giữa Mô hình Cũ (Đồ án 2) và Mô hình Đề xuất (v3)}
+\caption{Đối chiếu kiến trúc và quy trình huấn luyện giữa Mô hình Cũ và Mô hình Đề xuất (v3)}
 \label{tab:arch_compare}
 \setlength{\tabcolsep}{5pt}
 \renewcommand{\arraystretch}{1.18}
 \begin{adjustbox}{max width=\textwidth}
 \begin{tabular}{>{\bfseries}p{3.1cm} p{6.2cm} p{7.2cm}}
 \toprule
-Thành phần & \textbf{Mô hình Cũ (Đồ án 2)} & \textbf{Mô hình Đề xuất (YieldSAT-Clay v3)} \\
+Thành phần & \textbf{Mô hình Cũ} & \textbf{Mô hình Đề xuất (YieldSAT-Clay v3)} \\
 \midrule
 Chuỗi thời gian S2 & 3 cửa sổ sinh trưởng ($3 \times 10 \times 224 \times 224$). & \textbf{6 cửa sổ sinh trưởng} ($6 \times 10 \times 224 \times 224$), bắt trọn động lực sinh khối theo mùa vụ. \\
 Đặc trưng Thời tiết & 18 chiều (chỉ thống kê gộp cả vụ). & \textbf{30 chiều}: 2 metadata cây trồng + 16 toàn vụ + \textbf{12 chia 3 giai đoạn} đầu/giữa/cuối vụ. \\
@@ -262,20 +262,20 @@ Toàn bộ mô hình được huấn luyện thống nhất bằng AdamW ($\text
 % ============================================================
 \section{Kết quả Thực nghiệm và Phân tích}
 
-\subsection{Đối chiếu Mô hình Cũ (Đồ án 2) và Mô hình Mới (v3)}
+\subsection{Đối chiếu Mô hình Cũ và Mô hình Mới (v3)}
 
-Bảng~\ref{tab:old_vs_new} đối chiếu trực tiếp kết quả 10-Fold CV của kiến trúc cũ (Slide 14--15 Đồ án 2) với kiến trúc mới YieldSAT-Clay v3 trên cả 3 tập dữ liệu Argentina. Kiến trúc mới mang lại bước nhảy vọt đồng đều trên mọi chỉ số: riêng ARG-C tăng tới \textbf{+18,0 điểm phần trăm Field $R^2$} và \textbf{+14,4\% Pixel $R^2$}, còn ARG-W giảm tới \textbf{21,9\% sai số Field RMSE}.
+Bảng~\ref{tab:old_vs_new} đối chiếu trực tiếp kết quả 10-Fold CV của mô hình cũ với mô hình mới YieldSAT-Clay v3 trên cả 3 tập dữ liệu Argentina. Kiến trúc mới mang lại bước nhảy vọt đồng đều trên mọi chỉ số: riêng ARG-C tăng tới \textbf{+18,0 điểm phần trăm Field $R^2$} và \textbf{+14,4\% Pixel $R^2$}, còn ARG-W giảm tới \textbf{21,9\% sai số Field RMSE}.
 
 \begin{table}[H]
 \centering
-\caption{Đối chiếu trực tiếp hiệu năng Mô hình Cũ (Đồ án 2) và Mô hình Mới (Full v3) trên 3 tập Argentina (10-Fold CV)}
+\caption{Đối chiếu trực tiếp hiệu năng Mô hình Cũ và Mô hình Mới (Full v3) trên 3 tập Argentina (10-Fold CV)}
 \label{tab:old_vs_new}
 \setlength{\tabcolsep}{5pt}
 \renewcommand{\arraystretch}{1.18}
 \begin{adjustbox}{max width=\textwidth}
 \begin{tabular}{lcccccc}
 \toprule
-\multirow{2}{*}{\textbf{Tập dữ liệu}} & \multicolumn{2}{c}{\textbf{Mô hình Cũ (Đồ án 2)}} & \multicolumn{2}{c}{\textbf{Mô hình Mới (Full v3)}} & \multicolumn{2}{c}{\textbf{Mức cải thiện}} \\
+\multirow{2}{*}{\textbf{Tập dữ liệu}} & \multicolumn{2}{c}{\textbf{Mô hình Cũ}} & \multicolumn{2}{c}{\textbf{Mô hình Mới (Full v3)}} & \multicolumn{2}{c}{\textbf{Mức cải thiện}} \\
 \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
  & Field $R^2$ / RMSE & Pixel $R^2$ / RMSE & Field $R^2$ / RMSE & Pixel $R^2$ / RMSE & $\Delta$ Field & $\Delta$ Pixel \\
 \midrule
@@ -478,7 +478,7 @@ Ba phát hiện quan trọng rút ra từ Giai đoạn 2B: (1) Khi cùng bán c�
 \subsection{Phân tích Chuyên sâu: Diễn giải Cổng, Phân tích Lỗi và Kiểm toán Selection-Bias}
 
 \subsubsection{Diễn giải cơ chế cổng Zero-Init ($|\tanh(g)|$)}
-Hình~\ref{fig:gates} thống kê độ mở trung bình $|\tanh(g)|$ từ 50 checkpoint tốt nhất trên 5 tập. Nhánh Weather FiLM mở ổn định ở mức cao ($0{,}396$--$0{,}568$, cao nhất trên ARG-S $0{,}568$ và DEU-W $0{,}490$). Đặc biệt, các nhánh ADM độ phân giải cao \textbf{10\,m và 20\,m mở rộng gấp 2--4 lần so với ADM thô 80\,m} (trên URY-S: adm\_20m $= 0{,}624$, adm\_10m $= 0{,}604$ so với adm\_80m $= 0{,}143$; trên DEU-W: adm\_10m $= 0{,}454$ so với adm\_80m $= 0{,}193$). Đây là bằng chứng định lượng giải thích vì sao việc nâng cấp hội tụ đa tỷ lệ ở v3 tạo ra cải thiện vượt bậc so với ghép nối thô ở Đồ án 2.
+Hình~\ref{fig:gates} thống kê độ mở trung bình $|\tanh(g)|$ từ 50 checkpoint tốt nhất trên 5 tập. Nhánh Weather FiLM mở ổn định ở mức cao ($0{,}396$--$0{,}568$, cao nhất trên ARG-S $0{,}568$ và DEU-W $0{,}490$). Đặc biệt, các nhánh ADM độ phân giải cao \textbf{10\,m và 20\,m mở rộng gấp 2--4 lần so với ADM thô 80\,m} (trên URY-S: adm\_20m $= 0{,}624$, adm\_10m $= 0{,}604$ so với adm\_80m $= 0{,}143$; trên DEU-W: adm\_10m $= 0{,}454$ so với adm\_80m $= 0{,}193$). Đây là bằng chứng định lượng giải thích vì sao việc nâng cấp hội tụ đa tỷ lệ ở v3 tạo ra cải thiện vượt bậc so với ghép nối thô ở mô hình cũ.
 
 \begin{figure}[H]
     \centering
@@ -575,7 +575,7 @@ URY-S & 0,704 / 0,565 & \textbf{0,749} / \textbf{0,520} & 0,686 / 0,584 & \textb
 % ============================================================
 \section{Kết luận và Hướng Phát triển}
 
-Báo cáo đã hoàn thiện thiết kế, cài đặt và đánh giá toàn diện kiến trúc \textbf{YieldSAT-Clay v3}: (1) nâng cao mạnh mẽ độ chính xác so với mô hình cũ Đồ án 2 (+5,7\% đến +18,0\% Field $R^2$); (2) chứng minh hiệu quả tuyệt đối 20/20 chỉ số của cơ chế hội tụ Plug-and-Play Zero-Init Multimodal (ADM đa tỷ lệ + Weather FiLM); (3) đạt độ bền vượt trội dưới dịch chuyển không gian và thời gian, đứng hạng \textbf{\#2--\#3/11 về Field-level} và \textbf{\#1/11 về Pixel RMSE} trên cả ba kịch bản đối chiếu 1-1 (DEU-W LOYO, DEU-W LORO cấp nông trại và ARG-C LOYO), vượt trội AFF và MMGF của bài báo gốc; và (4) chứng minh tính khả thi của chuyển giao miền xuyên quốc gia bằng chiến lược Few-Shot (5\%--20\% nhãn).
+Báo cáo đã hoàn thiện thiết kế, cài đặt và đánh giá toàn diện kiến trúc \textbf{YieldSAT-Clay v3}: (1) nâng cao mạnh mẽ độ chính xác so với mô hình cũ (+5,7\% đến +18,0\% Field $R^2$); (2) chứng minh hiệu quả tuyệt đối 20/20 chỉ số của cơ chế hội tụ Plug-and-Play Zero-Init Multimodal (ADM đa tỷ lệ + Weather FiLM); (3) đạt độ bền vượt trội dưới dịch chuyển không gian và thời gian, đứng hạng \textbf{\#2--\#3/11 về Field-level} và \textbf{\#1/11 về Pixel RMSE} trên cả ba kịch bản đối chiếu 1-1 (DEU-W LOYO, DEU-W LORO cấp nông trại và ARG-C LOYO), vượt trội AFF và MMGF của bài báo gốc; và (4) chứng minh tính khả thi của chuyển giao miền xuyên quốc gia bằng chiến lược Few-Shot (5\%--20\% nhãn).
 
 Trong bước tiếp theo nhằm triển khai thực tiễn cho cây lúa tại Việt Nam (Đồng bằng sông Cửu Long và Đồng bằng sông Hồng), kiến trúc Plug-and-Play đã tích hợp sẵn hai nhánh bổ trợ \texttt{ClayS1BranchEncoder} (ảnh Radar Sentinel-1 xuyên mây mùa mưa nhiệt đới) và \texttt{UAVHighResEncoder} (ảnh UAV độ phân giải siêu cao), sẵn sàng tinh chỉnh Few-Shot trực tiếp trên dữ liệu thực địa khan hiếm nhãn mà không cần huấn luyện lại từ đầu.
 
