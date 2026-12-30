@@ -255,15 +255,21 @@ def fig2_phase1_ablation_gains(p1_df: pd.DataFrame, fig_dir: Path) -> None:
     print(f"[Saved] {out}")
 
 
-def _load_json_all(path: Path) -> Optional[Dict[str, Any]]:
+def _load_json_shift(path: Path) -> Optional[Dict[str, float]]:
     if not path.exists():
         return None
-    return json.load(open(path, encoding="utf-8")).get("ALL")
+    d = json.load(open(path, encoding="utf-8"))
+    s = d.get("ALL", {})
+    oof = d.get("OOF_POOLED", {})
+    return {
+        "field_rmse": float(oof.get("field_RMSE", s.get("field_RMSE_mean", np.nan))),
+        "pixel_rmse": float(s.get("pixel_RMSE_weighted", s.get("pixel_RMSE_mean", np.nan))),
+    }
 
 
 def fig3_phase2a_distribution_shift(outputs_dir: Path, fig_dir: Path) -> None:
     specs = [
-        ("DEU-W_LOYO", "DEU-W LOYO (7 Years)\nvs. Paper Tables 15 & 16",
+        ("DEU-W_LOYO", "DEU-W LOYO (7 Years — Paper Exact)\nvs. Paper Tables 15 & 16",
          outputs_dir / "Phase2A" / "DEU-W_LOYO_clay_only" / "cv_summary.json",
          outputs_dir / "Phase2A" / "DEU-W_LOYO_full" / "cv_summary.json"),
         ("DEU-W_LOFO", "DEU-W LORO (Farm-Level — Paper Exact)\nvs. Paper Tables 17 & 18",
@@ -280,26 +286,25 @@ def fig3_phase2a_distribution_shift(outputs_dir: Path, fig_dir: Path) -> None:
     fig, axes = plt.subplots(2, 2, figsize=(15, 9.5))
     axes_flat = axes.ravel()
     bar_labels = ["Ours\nClay-Only", "Ours\nFull", "Paper\nAFF", "Paper\nMMGF", "Paper\n3D-ConvLSTM"]
-    colors_f = ["#6baed6", "#08519c", "#d94701", "#fd8d3c", "#636363"]
 
     for ax, (key, title, p_clay, p_full) in zip(axes_flat, specs):
-        s_clay = _load_json_all(p_clay)
-        s_full = _load_json_all(p_full)
+        s_clay = _load_json_shift(p_clay)
+        s_full = _load_json_shift(p_full)
         if s_clay is None or s_full is None:
             ax.set_title(f"{title} (Missing)")
             continue
 
         ps = PAPER_SHIFT[key]
         f_rmses = [
-            s_clay["field_RMSE_mean"],
-            s_full["field_RMSE_mean"],
+            s_clay["field_rmse"],
+            s_full["field_rmse"],
             ps["AFF"]["f_rmse"],
             ps["MMGF"]["f_rmse"],
             ps["3D-ConvLSTM (S2+ADM)"]["f_rmse"],
         ]
         p_rmses = [
-            s_clay["pixel_RMSE_mean"],
-            s_full["pixel_RMSE_mean"],
+            s_clay["pixel_rmse"],
+            s_full["pixel_rmse"],
             ps["AFF"]["p_rmse"],
             ps["MMGF"]["p_rmse"],
             ps["3D-ConvLSTM (S2+ADM)"]["p_rmse"],
