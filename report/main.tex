@@ -24,6 +24,7 @@
 \usepackage{tabularx}
 \usepackage{float}
 \usepackage{caption}
+\usepackage{subcaption}
 \usepackage{xcolor}
 \usepackage{tikz}
 \usetikzlibrary{shapes.geometric, arrows.meta, positioning}
@@ -486,8 +487,48 @@ Hình~\ref{fig:gates} thống kê độ mở trung bình $|\tanh(g)|$ từ 50 ch
     \label{fig:gates}
 \end{figure}
 
-\subsubsection{Phân tích tương quan dự đoán và các trường hợp ngoại lệ}
-Hình~\ref{fig:scatter} biểu diễn đồ thị phân tán Out-of-Fold (Dự đoán so với Thực tế cấp thửa ruộng) trên cả 1.511 thửa ruộng. Hai nguồn sai số lớn nhất được định danh rõ: (i) hiện tượng \textit{regression to the mean} trên các ruộng mất mùa cực đoan do hạn hán lịch sử năm 2022--2023 tại Argentina (ví dụ \texttt{field634\_corn\_2023} thực tế $1{,}81$\,t/ha nhưng dự đoán $4{,}91$\,t/ha); và (ii) các ruộng tại Đức năm 2016/2021 có nhãn năng suất chất lượng thấp (\textit{Bad}) hoặc diện tích hữu hiệu nhỏ ($<1{,}000$ pixel).
+\subsubsection{Phân tích định tính bản đồ dự đoán (Ground Truth vs. Prediction) và các trường hợp ngoại lệ}
+Hình~\ref{fig:qualitative} minh họa trực quan kết quả dự đoán bản đồ năng suất ở độ phân giải 10\,m/pixel (dùng chung thang màu với Ground Truth):
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{Tái tạo sắc nét cấu trúc nội đồng trong phân phối (Hình~\ref{fig:qual_a} \& \ref{fig:qual_b}):} Trên cả Đậu tương (\texttt{ARG-S}, Hình~\ref{fig:qual_a}) và Lúa mì (\texttt{ARG-W}, Hình~\ref{fig:qual_b}), mô hình Full v3 khôi phục chính xác ranh giới thửa ruộng cũng như các dải năng suất thấp cục bộ bên trong ruộng nhờ nhánh High-Res 10\,m S2 Skip kèm NDVI/NDRE/NDWI và ADM đa tỷ lệ.
+    \item \textbf{Khả năng chuyển giao bản đồ xuyên quốc gia (Hình~\ref{fig:qual_c}):} Trên một thửa ruộng chưa từng thấy tại Uruguay (\texttt{URY-S}, mô hình nguồn từ Argentina tinh chỉnh Few-Shot 20\%), bản đồ dự đoán khớp sát phân bố không gian và dải giá trị thực tế ($0{,}5$--$4{,}0$\,t/ha).
+    \item \textbf{Phân tích ca ngoại lệ mất mùa cực đoan (Hình~\ref{fig:qual_d}):} Trên ruộng lúa mì chịu ảnh hưởng hạn hán lịch sử năm 2023 tại Argentina (năng suất thực tế chỉ $0{,}5$--$2{,}0$\,t/ha so với trung bình $4{,}3$\,t/ha), mô hình vẫn định vị đúng vùng suy giảm năng suất ở góc trên--phải, nhưng mức nền bị dự đoán cao hơn thực tế (\textit{regression to the mean}), khiến thang màu khóa theo Ground Truth bị bão hòa.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[b]{0.95\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/fig8a_qual_args.png}
+        \caption{In-Domain ARG-S (\texttt{farm14\_field115\_soybean\_2022}): tái tạo chi tiết các mảng năng suất thấp--cao ở 10\,m.}
+        \label{fig:qual_a}
+    \end{subfigure}
+    \vspace{0.25cm}
+    \begin{subfigure}[b]{0.95\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/fig8b_qual_argw.png}
+        \caption{In-Domain ARG-W (\texttt{farm19\_field203\_wheat\_2021}): khớp chính xác gradient năng suất ($5$--$9$\,t/ha) và dải yếu trung tâm.}
+        \label{fig:qual_b}
+    \end{subfigure}
+    \vspace{0.25cm}
+    \begin{subfigure}[b]{0.95\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/fig8c_qual_da_urys.png}
+        \caption{Chuyển giao xuyên quốc gia ARG-S $\rightarrow$ URY-S (Few-Shot 20\%, \texttt{farm10\_field358\_soybean\_2021}): khớp sắc độ \& cấu trúc.}
+        \label{fig:qual_c}
+    \end{subfigure}
+    \vspace{0.25cm}
+    \begin{subfigure}[b]{0.95\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figures/fig8d_qual_drought2023.png}
+        \caption{Ca phân tích lỗi -- Hạn hán cực đoan 2023 (\texttt{farm22\_field213\_wheat\_2023}, $0{,}5$--$2{,}0$\,t/ha): vẫn bắt được dải yếu góc trên--phải nhưng mức nền bị dự đoán cao hơn thực tế (\textit{regression to the mean}).}
+        \label{fig:qual_d}
+    \end{subfigure}
+    \caption{So sánh trực quan giữa Bản đồ Năng suất Thực tế (Ground Truth), Bản đồ Dự đoán (Prediction, cùng thang màu) và Mặt nạ hợp lệ (Valid Yield Mask) ở độ phân giải 10\,m/pixel.}
+    \label{fig:qualitative}
+\end{figure}
+
+Hình~\ref{fig:scatter} biểu diễn thêm đồ thị phân tán Out-of-Fold (Dự đoán so với Thực tế cấp thửa ruộng) trên cả 1.511 thửa ruộng. Hai nguồn sai số lớn nhất tiếp tục được xác nhận rõ: (i) hiện tượng \textit{regression to the mean} trên các ruộng mất mùa cực đoan do hạn hán lịch sử năm 2022--2023 tại Argentina (ví dụ \texttt{field634\_corn\_2023} thực tế $1{,}81$\,t/ha nhưng dự đoán $4{,}91$\,t/ha); và (ii) các ruộng tại Đức năm 2016/2021 có nhãn năng suất chất lượng thấp (\textit{Bad}) hoặc diện tích hữu hiệu nhỏ ($<1{,}000$ pixel).
 
 \begin{figure}[H]
     \centering
